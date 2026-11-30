@@ -110,3 +110,7 @@ to `/opt/archminimal/plugins` (ADR-0010); pull the repos first (`make update`) s
    the way back until then. Run `make remove-sddm` from a terminal in the Hyprland session greetd started: it
    lists what is left of SDDM and, once you confirm, removes it completely (packages and their
    cached downloads, config, state, logs, the `sddm` user); the snapshot from step 1 is the way back. Nothing to do on a machine without SDDM
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
