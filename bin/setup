@@ -19,8 +19,9 @@
 #   desktop   Hyprland desktop: bar, launcher, lock, kitty (Arch only)
 #   greeter   login screen: greetd + Quickshell greeter; replaces the active
 #             display manager, e.g. SDDM (Arch only)
+#   security  hardening baseline: firewall, encrypted DNS, kernel, locked root, audit (Arch only, asks)
 #   all       doctor snapshot base git [packages] repos zsh tmux python go nvim claude desktop
-#             greeter remove-sddm  (snapshot only on a btrfs root)
+#             greeter remove-sddm security  (snapshot only on a btrfs root; security asks first)
 #   status    branch / changes / links for every repo, tool versions
 #   update    pull every repo, then update plugins
 #   check     run each repo's own checks
@@ -36,7 +37,7 @@ set -euo pipefail
 # The repos live outside home, so home can be wiped and relinked (ADR-0007).
 PROJECTS=${PROJECTS:-/opt/archminimal}
 GIT_BASE=${GIT_BASE:-git@github.com:NobodyOne04}
-REPOS=(zsh tmux nvim archminimal-hypr archminimal-greeter)
+REPOS=(zsh tmux nvim archminimal-hypr archminimal-greeter archminimal-security)
 
 DRY_RUN=0 YES=0
 OS=linux; [[ $OSTYPE == darwin* ]] && OS=mac
@@ -518,6 +519,31 @@ cmd_greeter() {
   run sudo make -C "$d" enable
 }
 
+# ---------- security baseline (ADR-0011) ----------
+# The repo's own installer: firewall, DNS over TLS, NTS time, HTTPS mirrors, kernel and boot
+# hardening, locked root, PAM, audit. It runs `pacman -Syu` and needs a reboot for the boot
+# parameters. Undo: its README, "If something breaks".
+cmd_security() {
+  step "security baseline"
+  need_arch security
+  local d; d=$(require_repo archminimal-security)
+  [[ -f $d/install.sh ]] || (( DRY_RUN )) || die "${d/#$HOME/\~} has no installer: its baseline is not on this branch yet"
+  info "changes the firewall, DNS (over TLS: a network that blocks port 853 has none until undone),"
+  info "kernel and boot settings, mounts, PAM, and locks root (sudo only). Full upgrade included."
+  info "undo: ${d/#$HOME/\~}/README.md, \"If something breaks\"; edited files keep a .pre-archminimal-security copy"
+  confirm "apply the security baseline now?" || { info "skipped: run 'setup security' later"; return 0; }
+  run sudo make -C "$d" install
+  run sudo make -C "$d" check || warn "some checks failed: see above (pending items only need a reboot)"
+  info "reboot for the kernel command line"
+}
+
+# make all runs it only once it is reviewed: checked out on main, its ADR 0001 accepted
+security_ready() {
+  local d; d=$(repo_dir archminimal-security)
+  [[ $(git -C "$d" branch --show-current 2>/dev/null) == main ]] &&
+    grep -q '^- Status: Accepted' "$d"/docs/adr/0001-*.adr 2>/dev/null
+}
+
 # ---------- btrfs snapshot of / (ADR-0008) ----------
 # Read-only snapshot of the root subvolume, home left out. Snapshots sit at the
 # top of the filesystem, beside the root subvolume (<top>/snapshots/root-<date>),
@@ -688,6 +714,9 @@ cmd_all() {
     cmd_desktop
     cmd_greeter
     cmd_remove_sddm   # greetd is the login screen now; asks before removing anything
+    # last: a full upgrade again, and it expects the login screen in place (ADR-0011)
+    if security_ready; then cmd_security
+    else info "security baseline not applied: its repo is not on main with ADR 0001 accepted yet (later: setup security)"; fi
   else
     info "skipping desktop and login screen (Arch only)"
   fi
@@ -716,6 +745,11 @@ cmd_status() {
         if [[ $(readlink "$HOME/.config/nvim" 2>/dev/null) == "$d" ]]; then ok "linked: ~/.config/nvim"; else info "not linked: ~/.config/nvim"; fi ;;
       archminimal-hypr) [[ -x $d/bin/links.sh ]] && "$d/bin/links.sh" status | sed 's/^/  /' ;;
       archminimal-greeter) if (( IS_ARCH )); then make -s -C "$d" status 2>/dev/null; fi ;;
+      # the baseline check's summary line, as the user (root-only checks skipped); not in a dry run
+      archminimal-security)
+        if (( IS_ARCH && ! DRY_RUN )) && [[ -x $d/check.sh ]]; then
+          info "baseline: $("$d/check.sh" 2>/dev/null | tail -n 1 || true)"
+        fi ;;
     esac
   done
   step "tools"
@@ -727,7 +761,14 @@ cmd_status() {
 }
 
 cmd_update() {
+  local sec before
+  sec=$(repo_dir archminimal-security)
+  before=$(git -C "$sec" rev-parse -q --verify HEAD 2>/dev/null || true)
   cmd_repos
+  # a pull applies nothing: the baseline is installed into /etc by its own installer
+  if [[ -n $before && $(git -C "$sec" rev-parse -q --verify HEAD 2>/dev/null) != "$before" ]]; then
+    warn "security baseline changed: run 'setup security'"
+  fi
   step "plugins"
   local d
   d=$(repo_dir nvim); is_ours "$d" nvim && run make -C "$d" sync
@@ -757,6 +798,8 @@ cmd_check() {
     step "$r"
     d=$(repo_dir "$r")
     if ! is_ours "$d" "$r"; then warn "not cloned, or ${d/#$HOME/\~} is another repo: run 'setup repos'"; fail=1; continue; fi
+    # its lint needs Linux (nft in a user namespace, sshd -t)
+    if [[ $r == archminimal-security ]] && ! (( IS_ARCH )); then info "Arch only: skipped"; continue; fi
     case $r in archminimal-*) target=lint ;; *) target=check ;; esac
     run make -s -C "$d" "$target" || fail=1
   done
@@ -797,6 +840,7 @@ case $cmd in
   ssh-key) cmd_ssh_key ;;
   snapshot) cmd_snapshot "${2:-}" ;;
   remove-sddm) cmd_remove_sddm ;;
+  security) cmd_security ;;
   packages) cmd_packages ;;
   packages-check) cmd_packages_check ;;
   packages-clean) cmd_packages_clean ;;

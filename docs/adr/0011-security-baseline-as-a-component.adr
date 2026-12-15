@@ -1,0 +1,49 @@
+# 0011. The security baseline is a component, applied by its own step
+
+- Status: Accepted
+- Date: 2026-12-16
+
+Adds `archminimal-security` (firewall, encrypted DNS, kernel and boot hardening, locked root, audit log)
+to the repos this setup clones and installs, as an Arch-only step of its own that `make all` runs last,
+after asking.
+
+## Technical details
+- **Problem**: the hardening baseline lives in its own repo and is applied by hand
+  (`sudo make install` there). A fresh machine set up with `make all` stays unhardened unless someone
+  remembers it, and `status`, `update` and `check` don't see the repo at all.
+- **Repo list**: `REPOS=(zsh tmux nvim archminimal-hypr archminimal-greeter archminimal-security)`; cloned
+  into `/opt/archminimal/archminimal-security` like the others (ADR [0007](0007-repos-live-in-opt-archminimal.adr)),
+  found by origin URL ([0003](0003-find-clones-by-origin-url.adr)). The repo owns its install logic
+  ([0002](0002-one-entry-point-component-repos-own-their-install.adr)); this repo only calls it.
+- **New step** `setup security` / `make security` (Arch only, `need_arch`):
+  `require_repo archminimal-security` (owner checks), print what it changes and how to undo it (the
+  repo's README, "If something breaks"), `confirm`, then `run sudo make -C <repo> install`, then
+  `run sudo make -C <repo> check`. Ends with "reboot for the kernel command line".
+- **In `make all`**: the last Arch step, after `greeter` and `remove-sddm`, behind its own `confirm`
+  (default no, like every confirm). Last, because its installer runs `pacman -Syu`, switches the mirrors
+  and DNS, and expects the login screen in place (it keeps `unix_chkpwd` setuid for the greeter and the lock
+  screen). The `pre-setup-all` snapshot (ADR [0008](0008-btrfs-snapshot-before-system-changes.adr)) covers
+  `/`, including fstab and `/etc`; `/boot/grub/grub.cfg` is on vfat, outside any snapshot: the
+  installer's own `grub.cfg.pre-archminimal-security` copy is the way back there. A `--dry-run` only
+  prints the commands.
+- **status**: branch and local changes like every repo, plus the summary line of the repo's
+  `check.sh` as the user (root-only checks are skipped there; it says so).
+- **update**: pulls it like every repo; a pull never applies anything. When the pull brought new
+  commits, `update` warns: "security baseline changed: run 'setup security'" (same idea as the camera
+  switch note).
+- **check**: `make lint` in it, like the other `archminimal-*` repos.
+- **README**: the step and the repo get a row in the tables. **CLAUDE.md**: the repo list.
+- **Preconditions, outside this repo** (until they hold, the step is not run by `make all`):
+  `archminimal-security` has a protected `main` as its default branch, and its ADR 0001 is accepted.
+  Today its only branch is `feature/hardening-baseline` (the default, unprotected, no PR), so
+  `setup repos` would clone and pull unreviewed work.
+- **Consequences**: + a fresh `make all` ends hardened, drift is visible in `status`; − `make all` takes
+  longer (a full upgrade again) and gains a step that locks root, changes PAM, mounts and DNS (a
+  network that blocks port 853 has no DNS until undone); the root-runs-a-user-writable-checkout
+  question from the 2026-12-16 review applies to this step as it does to `greeter` and `desktop`.
+
+## Technologies and alternatives
+- Involved: bash, make, sudo; the security repo's `install.sh` and `check.sh`.
+- Alternatives: inside `make all` without asking: too much changes at once for an unattended run;
+  a separate `make security` only, not in `all`: easy to forget, the gap this ADR closes; copying its
+  install logic into `bin/setup`: against 0002.
