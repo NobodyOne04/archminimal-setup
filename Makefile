@@ -3,12 +3,12 @@
 
 SETUP := ./bin/setup $(if $(DRY_RUN),--dry-run) $(if $(YES),--yes)
 .DEFAULT_GOAL := help
-.PHONY: help all tmux doctor base git packages packages-check packages-clean repos zsh python go nvim claude desktop greeter security status update check ssh-key migrate snapshot remove-sddm
+.PHONY: help all tmux doctor base git packages packages-check packages-clean repos zsh python go nvim claude desktop greeter browser security status update check ssh-key migrate snapshot remove-sddm
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"} /^[a-zA-Z_-]+:.*##/ {printf "  \033[36m%-8s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-all: ## Everything: doctor, btrfs snapshot, base, git, repos, zsh, tmux, python, go, nvim, claude, desktop, login screen, remove SDDM, security (asks)
+all: ## Everything: doctor, btrfs snapshot, base, git, repos, zsh, tmux, python, go, nvim, claude, desktop, browser (asks), login screen, remove SDDM, security (asks)
 	@$(SETUP) all
 doctor: ## Check system, tools and GitHub access; show the plan
 	@$(SETUP) doctor
@@ -40,6 +40,9 @@ desktop: ## Hyprland desktop: bar, launcher, lock, kitty (Arch)
 	@$(SETUP) desktop
 greeter: ## Login screen only: greetd + Quickshell, replaces SDDM/any display manager (Arch)
 	@$(SETUP) greeter
+browser: ## Hardened Firefox: locked policies, strict sandbox; asks first (Arch)
+	@$(SETUP) browser
+
 security: ## Security baseline: firewall, encrypted DNS, kernel, locked root, audit; asks first (Arch)
 	@$(SETUP) security
 status: ## Branch, local changes and links for every repo; tool versions

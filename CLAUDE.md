@@ -3,7 +3,7 @@
 Formerly `linux_setup` (renamed on GitHub; old URLs redirect).
 
 One command to set up the archminimal environment: clones the component repos (`zsh`, `tmux`, `nvim`,
-`archminimal-hypr`, `archminimal-greeter`, `archminimal-security`) into `/opt/archminimal` (ADR-0007: outside home, owned by the user) and runs each one's own installer in order. Arch for
+`archminimal-hypr`, `archminimal-greeter`, `archminimal-browser`, `archminimal-security`) into `/opt/archminimal` (ADR-0007: outside home, owned by the user) and runs each one's own installer in order. Arch for
 everything, macOS for the shell and editor parts. What each step does: `README.md`.
 
 ## Commands
