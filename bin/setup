@@ -65,6 +65,12 @@ confirm() {
 
 need_arch() { (( IS_ARCH )) || die "'$1' needs Arch Linux (pacman); this is $OS."; }
 
+# A password or token in GIT_BASE would be printed by every step and saved in each clone's
+# .git/config: refuse it without echoing it. Use a git credential helper instead.
+# Anywhere in it, not only at the start: git also takes <helper>::<url>.
+[[ $GIT_BASE =~ [hH][tT][tT][pP][sS]?://[^/]*@ || $GIT_BASE =~ ://[^/@]*:[^/@]*@ ]] &&
+  die "GIT_BASE contains credentials: remove them and use a git credential helper (man gitcredentials)"
+
 # Repos renamed on GitHub (history kept, old URLs redirect). A clone made
 # before the rename still has the old origin URL; it is found under either
 # name, and `setup repos` points it at the new one.
@@ -148,7 +154,9 @@ cmd_doctor() {
   for t in git make curl ssh; do
     if command -v "$t" >/dev/null; then ok "$t"; else warn "$t missing (setup base installs it)"; missing=1; fi
   done
-  if [[ $GIT_BASE == git@github.com:* ]]; then
+  if (( DRY_RUN )); then
+    info "GitHub SSH access: not checked (dry run, offline)"
+  elif [[ $GIT_BASE == git@github.com:* ]]; then
     # `ssh -T` exits 1 even on success, so match the message instead of the status
     local reply; reply=$(ssh -o BatchMode=yes -o ConnectTimeout=8 -T git@github.com 2>&1 || true)
     if [[ $reply == *"successfully authenticated"* ]]; then
@@ -330,18 +338,31 @@ cmd_migrate() {
       [[ -e $src/.git ]] && ! is_ours "$src" "$r" && die "$src is not $r from $(url_path "$GIT_BASE"): move it away first, nothing was changed"
     done
   done
+  local moved=()   # where the parts moved from
   for r in "${REPOS[@]}" archminimal-setup; do
     src=$(PROJECTS=$old repo_dir "$r")
     [[ -d $src/.git ]] && is_ours "$src" "$r" || continue   # a plain clone of ours: worktrees can't be moved by mv
     dst=$PROJECTS/$r
     if [[ -e $dst ]]; then warn "$r: $dst already exists; ${src/#$HOME/\~} left in place"; continue; fi
     [[ $src == "$me" ]] && continue
-    run mv "$src" "$dst" && ok "$r → $dst"
+    run mv "$src" "$dst" && ok "$r → $dst" && moved+=("$src")
   done
-  # our old links: removed here, so the link steps don't keep them as .bak files
-  local l
+  # old links into the parts moved (the clone itself, like ~/.config/nvim, or a file in it), or,
+  # left dangling by an earlier, interrupted run, into one of our repo names; a skipped or
+  # unrelated project keeps its links. Removed here, so the link steps don't keep them as .bak files.
+  local ours=() l t s n
+  for r in "${REPOS[@]}" archminimal-setup; do
+    ours+=("$old/$r"); n=$(old_name "$r"); [[ -z $n ]] || ours+=("$old/$n")
+  done
   while IFS= read -r l; do
-    run rm "$l"
+    t=$(readlink "$l")
+    for s in ${moved[@]+"${moved[@]}"}; do
+      [[ $t == "$s" || $t == "$s"/* ]] && { run rm "$l"; continue 2; }
+    done
+    [[ -e $l ]] && continue
+    for s in "${ours[@]}"; do
+      [[ $t == "$s" || $t == "$s"/* ]] && { run rm "$l"; continue 2; }
+    done
   done < <(find "$HOME/.zshrc" "${XDG_CONFIG_HOME:-$HOME/.config}" "$HOME/.local" -maxdepth 4 -type l \
              -lname "$old/*" 2>/dev/null || true)
   step "relink"
@@ -502,9 +523,20 @@ cmd_greeter() {
 # top of the filesystem, beside the root subvolume (<top>/snapshots/root-<date>),
 # not inside it: a snapshot never contains older snapshots, and rolling back
 # is a rename. The top level is mounted only for the snapshot.
-SNAP_TOP='' SNAP_TAKEN=''
+SNAP_TOP='' SNAP_TAKEN='' SNAP_UNFINISHED=''
 snapshot_unmount() {
   [[ -n $SNAP_TOP ]] || return 0
+  # a snapshot not yet emptied of /home and read-only holds a writable copy of your files
+  if [[ -n $SNAP_UNFINISHED ]]; then
+    local there
+    # yes / no from root; nothing at all = sudo failed, which proves nothing
+    there=$(sudo sh -c 'if [ -e "$1" ]; then echo yes; else echo no; fi' sh "$SNAP_UNFINISHED" 2>/dev/null || true)
+    if [[ $there != no ]] && { [[ $there != yes ]] || ! sudo btrfs subvolume delete "$SNAP_UNFINISHED" >/dev/null; }; then
+      warn "could not remove the unfinished snapshot ${SNAP_UNFINISHED#"$SNAP_TOP"/} (it may hold /home):"
+      warn "  mount -o subvolid=5 the root device and run: btrfs subvolume delete snapshots/${SNAP_UNFINISHED##*/}"
+    fi
+  fi
+  SNAP_UNFINISHED=''
   mountpoint -q "$SNAP_TOP" && sudo umount "$SNAP_TOP"
   rmdir "$SNAP_TOP" 2>/dev/null || true
   SNAP_TOP=''
@@ -535,18 +567,27 @@ cmd_snapshot() {
   name=root-$(date +%Y-%m-%d_%H%M%S)${label:+-$label}
   SNAP_TOP=$(mktemp -d)
   trap snapshot_unmount EXIT
+  trap 'exit 130' INT TERM   # through the EXIT trap, so nothing unfinished stays behind
   run sudo mount -o subvolid=5 "$dev" "$SNAP_TOP"
   run sudo mkdir -p "$SNAP_TOP/snapshots"
   dst=$SNAP_TOP/snapshots/$name
   if (( home_in_root )); then
-    run sudo btrfs subvolume snapshot "$SNAP_TOP$subvol" "$dst"
-    run sudo find "$dst/home" -mindepth 1 -delete
-    run sudo btrfs property set -ts "$dst" ro true
+    # under a hidden name until /home is gone, then read-only under the real name;
+    # interrupted at any step, the EXIT trap deletes it
+    local stage=$SNAP_TOP/snapshots/.$name.unfinished.$$ left   # this run's own
+    (( DRY_RUN )) || SNAP_UNFINISHED=$stage   # a dry run makes nothing to clean up
+    run sudo btrfs subvolume snapshot "$SNAP_TOP$subvol" "$stage"
+    run sudo find "$stage/home" -mindepth 1 -delete
+    (( DRY_RUN )) || { left=$(sudo find "$stage/home" -mindepth 1 -print -quit) && [[ -z $left ]]; } ||
+      die "/home could not be emptied in the snapshot: not kept"
+    run sudo btrfs property set -ts "$stage" ro true
+    run sudo mv "$stage" "$dst"      # published only once complete and read-only
+    SNAP_UNFINISHED=''
   else
     run sudo btrfs subvolume snapshot -r "$SNAP_TOP$subvol" "$dst"
   fi
   snapshot_unmount
-  trap - EXIT
+  trap - EXIT INT TERM
   SNAP_TAKEN=$name
   ok "snapshots/$name on $dev (read-only; root subvolume: $subvol)"
   info "list:     sudo btrfs subvolume list -s /"
@@ -662,7 +703,7 @@ cmd_status() {
     step "$r"
     if [[ ! -e $d/.git ]]; then info "not cloned"; continue; fi
     if ! is_ours "$d" "$r"; then warn "${d/#$HOME/\~} is another repo: not looked at"; continue; fi
-    git -C "$d" fetch --quiet 2>/dev/null || true
+    (( DRY_RUN )) || git -C "$d" fetch --quiet 2>/dev/null || true   # a dry run stays offline
     info "$(git -C "$d" status -sb | head -1)   ${d/#$HOME/\~}"
     local changes; changes=$(git -C "$d" status --porcelain | wc -l | tr -d ' ')
     (( changes == 0 )) || warn "$changes uncommitted change(s)"
@@ -694,9 +735,18 @@ cmd_update() {
   d=$(repo_dir tmux); is_ours "$d" tmux && run make -C "$d" update
   # the camera switch is copied as root, so a pull doesn't update it
   d=$(repo_dir archminimal-hypr)
-  if [[ -x /usr/local/bin/archminimal-camera && -f $d/bin/archminimal-camera ]] &&
-     ! cmp -s /usr/local/bin/archminimal-camera "$d/bin/archminimal-camera"; then
-    warn "camera switch changed: run 'sudo make -C ${d/#$HOME/\~} privacy'"
+  # helper, polkit action and rule: a fix may change any one alone. The rules folder is
+  # root-only on Arch: there an unreadable rule can't be compared, so it isn't reported.
+  local inst src
+  if [[ -x /usr/local/bin/archminimal-camera ]]; then
+    while read -r inst src; do
+      [[ -f $d/$src && -x ${inst%/*} ]] || continue
+      cmp -s "$inst" "$d/$src" || { warn "camera switch changed: run 'sudo make -C ${d/#$HOME/\~} privacy'"; break; }
+    done <<'EOF'
+/usr/local/bin/archminimal-camera bin/archminimal-camera
+/usr/share/polkit-1/actions/org.archminimal.camera.policy privacy/org.archminimal.camera.policy
+/etc/polkit-1/rules.d/50-archminimal-camera.rules privacy/50-archminimal-camera.rules
+EOF
   fi
   return 0
 }
