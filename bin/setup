@@ -19,9 +19,11 @@
 #   desktop   Hyprland desktop: bar, launcher, lock, kitty (Arch only)
 #   greeter   login screen: greetd + Quickshell greeter; replaces the active
 #             display manager, e.g. SDDM (Arch only)
+#   browser   hardened Firefox: locked policies, strict sandbox (Arch only, asks)
 #   security  hardening baseline: firewall, encrypted DNS, kernel, locked root, audit (Arch only, asks)
 #   all       doctor snapshot base git [packages] repos zsh tmux python go nvim claude desktop
-#             greeter remove-sddm security  (snapshot only on a btrfs root; security asks first)
+#             browser greeter remove-sddm security  (snapshot only on a btrfs root; browser and
+#             security ask first)
 #   status    branch / changes / links for every repo, tool versions
 #   update    pull every repo, then update plugins
 #   check     run each repo's own checks
@@ -37,7 +39,7 @@ set -euo pipefail
 # The repos live outside home, so home can be wiped and relinked (ADR-0007).
 PROJECTS=${PROJECTS:-/opt/archminimal}
 GIT_BASE=${GIT_BASE:-git@github.com:NobodyOne04}
-REPOS=(zsh tmux nvim archminimal-hypr archminimal-greeter archminimal-security)
+REPOS=(zsh tmux nvim archminimal-hypr archminimal-greeter archminimal-browser archminimal-security)
 
 DRY_RUN=0 YES=0
 OS=linux; [[ $OSTYPE == darwin* ]] && OS=mac
@@ -519,6 +521,28 @@ cmd_greeter() {
   run sudo make -C "$d" enable
 }
 
+# ---------- hardened browser (ADR-0012) ----------
+# The repo's own Makefile: a locked Firefox policy and a strict sandbox; `firefox` becomes
+# /usr/local/bin/firefox, the sandboxed wrapper. Undo: sudo make uninstall there.
+cmd_browser() {
+  step "hardened browser"
+  need_arch browser
+  local d; d=$(require_repo archminimal-browser)
+  info "firefox becomes a sandboxed wrapper: sees only ~/.mozilla and ~/Downloads, internet but no LAN,"
+  info "no sound, camera or screen sharing. One-off unsandboxed start: /usr/lib/firefox/firefox"
+  info "undo: sudo make -C ${d/#$HOME/\~} uninstall"
+  confirm "install the hardened browser now?" || { info "skipped: run 'setup browser' later"; return 0; }
+  run make -C "$d" deps
+  run sudo make -C "$d" install
+  # as the user: from a Hyprland session this includes the sandbox selftest
+  run make -C "$d" check || warn "some browser checks failed: see above"
+}
+
+# make all installs it only from a reviewed checkout: main
+browser_ready() {
+  [[ $(git -C "$(repo_dir archminimal-browser)" branch --show-current 2>/dev/null) == main ]]
+}
+
 # ---------- security baseline (ADR-0011) ----------
 # The repo's own installer: firewall, DNS over TLS, NTS time, HTTPS mirrors, kernel and boot
 # hardening, locked root, PAM, audit. It runs `pacman -Syu` and needs a reboot for the boot
@@ -712,6 +736,9 @@ cmd_all() {
   cmd_claude
   if (( IS_ARCH )); then
     cmd_desktop
+    # after desktop: Firefox and Hyprland (whose security-context the sandbox needs) are in place
+    if browser_ready; then cmd_browser
+    else info "hardened browser not installed: its repo is not on main (later: setup browser)"; fi
     cmd_greeter
     cmd_remove_sddm   # greetd is the login screen now; asks before removing anything
     # last: a full upgrade again, and it expects the login screen in place (ADR-0011)
@@ -745,6 +772,10 @@ cmd_status() {
         if [[ $(readlink "$HOME/.config/nvim" 2>/dev/null) == "$d" ]]; then ok "linked: ~/.config/nvim"; else info "not linked: ~/.config/nvim"; fi ;;
       archminimal-hypr) [[ -x $d/bin/links.sh ]] && "$d/bin/links.sh" status | sed 's/^/  /' ;;
       archminimal-greeter) if (( IS_ARCH )); then make -s -C "$d" status 2>/dev/null; fi ;;
+      archminimal-browser)
+        if (( IS_ARCH && ! DRY_RUN )) && [[ -x $d/check.sh ]]; then
+          info "browser: $("$d/check.sh" 2>/dev/null | tail -n 1 || true)"
+        fi ;;
       # the baseline check's summary line, as the user (root-only checks skipped); not in a dry run
       archminimal-security)
         if (( IS_ARCH && ! DRY_RUN )) && [[ -x $d/check.sh ]]; then
@@ -761,13 +792,19 @@ cmd_status() {
 }
 
 cmd_update() {
-  local sec before
+  local sec before brw bbefore
   sec=$(repo_dir archminimal-security)
   before=$(git -C "$sec" rev-parse -q --verify HEAD 2>/dev/null || true)
+  brw=$(repo_dir archminimal-browser)
+  bbefore=$(git -C "$brw" rev-parse -q --verify HEAD 2>/dev/null || true)
   cmd_repos
   # a pull applies nothing: the baseline is installed into /etc by its own installer
   if [[ -n $before && $(git -C "$sec" rev-parse -q --verify HEAD 2>/dev/null) != "$before" ]]; then
     warn "security baseline changed: run 'setup security'"
+  fi
+  # same for the browser: policy and sandbox are root-owned copies
+  if [[ -n $bbefore && $(git -C "$brw" rev-parse -q --verify HEAD 2>/dev/null) != "$bbefore" ]]; then
+    warn "browser changed: run 'setup browser'"
   fi
   step "plugins"
   local d
@@ -841,6 +878,7 @@ case $cmd in
   snapshot) cmd_snapshot "${2:-}" ;;
   remove-sddm) cmd_remove_sddm ;;
   security) cmd_security ;;
+  browser) cmd_browser ;;
   packages) cmd_packages ;;
   packages-check) cmd_packages_check ;;
   packages-clean) cmd_packages_clean ;;

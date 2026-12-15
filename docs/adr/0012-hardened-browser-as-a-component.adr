@@ -1,0 +1,38 @@
+# 0012. The hardened browser is a component, installed by its own step
+
+- Status: Accepted (requested by the owner, 2026-12-16)
+- Date: 2026-12-16
+
+Adds `archminimal-browser` (Firefox with locked policies, run in a strict sandbox) to the repos this
+setup clones and installs, as an Arch-only step that `make all` runs after the desktop, after asking.
+
+## Technical details
+- **Problem**: the hardened browser lives in its own repo ([archminimal-browser](https://github.com/NobodyOne04/archminimal-browser),
+  ADRs 0001 and 0002 there) and is installed by hand. A machine set up with `make all` gets plain
+  Firefox from archminimal-hypr's package list, with its defaults and no sandbox.
+- **Repo list**: `archminimal-browser` joins `REPOS`, cloned into `/opt/archminimal/archminimal-browser`
+  like the others ([0007](0007-repos-live-in-opt-archminimal.adr)); the repo owns its install
+  ([0002](0002-one-entry-point-component-repos-own-their-install.adr)). It is private: the default
+  SSH `GIT_BASE` clones it with the same key as the rest; an HTTPS `GIT_BASE` needs a git credential
+  helper.
+- **New step** `setup browser` / `make browser` (Arch only, `need_arch`): `require_repo`, say what changes
+  (`firefox` becomes the sandboxed wrapper; no sound, camera, LAN sites, uploads only from `~/Downloads`;
+  `/usr/lib/firefox/firefox` for a one-off unsandboxed start) and how to undo it
+  (`sudo make -C <repo> uninstall`), `confirm`, then `run make -C <repo> deps`,
+  `run sudo make -C <repo> install`, `run make -C <repo> check` (as the user: from a Hyprland session
+  that includes the sandbox selftest; from a TTY it says the selftest was skipped).
+- **In `make all`**: after `desktop` (which installs Firefox and Hyprland, the compositor whose
+  security-context the sandbox needs), before `greeter`. Only when the checkout is on `main`
+  (`browser_ready`), so an unreviewed branch never runs as root; otherwise one line says it was skipped.
+  The `pre-setup-all` snapshot ([0008](0008-btrfs-snapshot-before-system-changes.adr)) covers everything
+  it installs (`/etc/firefox`, `/usr/local`).
+- **status**: branch and local changes like every repo, plus the last line of the repo's `check.sh`
+  (Arch, not in a dry run).
+- **update**: pulls it like every repo; when its commit changed, warns "browser changed: run 'setup
+  browser'". A pull never installs: the policy and the sandbox are root-owned copies.
+- **check**: its `make lint` (policy schema, shellcheck, Python syntax), on the Mac too.
+
+## Technologies and alternatives
+- Involved: archminimal-browser's Makefile (`deps`, `install`, `check`, `lint`).
+- Alternatives: install it from archminimal-hypr's Makefile: mixes the desktop's config with a root
+  install, and the sandbox has its own review cycle; leave it manual: a fresh machine keeps plain Firefox.

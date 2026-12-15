@@ -8,6 +8,7 @@
 - Security: a repo is found by owner and name in its origin, not name alone, and a step that runs `sudo make` refuses a repo or `$PROJECTS` folder not owned by you (Codex audit)
 
 ### Added
+- `archminimal-browser` is a component: `make browser` installs the hardened, sandboxed Firefox after asking, `make all` runs it after the desktop once that repo is on `main`; `status`, `update` and `check` cover it
 - `archminimal-security` is a component: `make security` applies the hardening baseline after asking, `make all` runs it last once that repo is reviewed; `status` shows its check summary, `update` says when it changed, `check` lints it
 - Plugins live in `/opt/archminimal/plugins`, outside home; `make migrate` moves the ones already downloaded
 - `make git` (also in `make all`, after base): git name/email in `~/.gitconfig`; on Linux the ssh-agent socket
