@@ -14,3 +14,4 @@ Decisions behind this repo. Format and statuses: [0001](0001-record-decisions-as
 | [0008](0008-btrfs-snapshot-before-system-changes.adr) | Btrfs snapshot of / (without home) before destructive system changes | Accepted |
 | [0009](0009-git-identity-and-ssh-agent.adr) | Git identity in ~/.gitconfig; ssh-agent through systemd and ~/.ssh/config | Accepted |
 | [0010](0010-plugins-live-in-opt-archminimal.adr) | Plugins live in /opt/archminimal/plugins, set in each tool's config | Accepted |
+| [0011](0011-security-baseline-as-a-component.adr) | The security baseline is a component, applied by its own step | Accepted |

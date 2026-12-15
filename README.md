@@ -10,6 +10,7 @@ editor parts on macOS). It clones the component repos and runs each one's own in
 | [`nvim`](https://github.com/NobodyOne04/nvim) | Neovim: LSP, treesitter, telescope, completion, Copilot | ✓ | ✓ |
 | [`archminimal-hypr`](https://github.com/NobodyOne04/archminimal-hypr) | Hyprland desktop: bar, launcher, lock, idle, kitty | ✓ | |
 | [`archminimal-greeter`](https://github.com/NobodyOne04/archminimal-greeter) | login screen: greetd + Quickshell greeter (no SDDM) | ✓ | |
+| [`archminimal-security`](https://github.com/NobodyOne04/archminimal-security) | hardening: firewall, DNS over TLS, NTS time, kernel and boot settings, locked root, audit log | ✓ | |
 
 Plus the toolchains, installed by `bin/setup` itself:
 
@@ -56,9 +57,10 @@ to `/opt/archminimal/plugins` (ADR-0010); pull the repos first (`make update`) s
 
 | Command | What |
 |---|---|
-| `make status` | each repo's branch, unpushed or uncommitted work, whether its links are in place; tool versions |
-| `make update` | pull every repo (fast-forward only; repos with local changes are left alone), update plugins |
-| `make check` | run each repo's own checks (zsh startup, nvim startup, Hyprland and greeter lint); fails if a repo isn't cloned |
+| `make status` | each repo's branch, unpushed or uncommitted work, whether its links are in place; the security baseline's check summary (Arch); tool versions |
+| `make update` | pull every repo (fast-forward only; repos with local changes are left alone), update plugins; says when the security baseline changed (a pull never applies it) |
+| `make check` | run each repo's own checks (zsh startup, nvim startup, Hyprland, greeter and security lint); fails if a repo isn't cloned |
+| `make security` | (re)apply the security baseline: asks first, runs its installer and check; reboot after |
 | `make zsh` / `tmux` / `python` / `go` / `nvim` / `claude` / `desktop` | (re)install one part |
 | `make snapshot` | read-only btrfs snapshot of `/` without `/home`, in `snapshots/` at the top of the filesystem (`LABEL=name` to tag it) |
 | `make remove-sddm` | from a terminal in the desktop the new login screen started: snapshot `/`, then remove SDDM completely (packages, config, state, logs, the `sddm` user, `~/.local/share/sddm`) |
@@ -92,7 +94,7 @@ to `/opt/archminimal/plugins` (ADR-0010); pull the repos first (`make update`) s
    **git**: your name and email in `~/.gitconfig` (asks, or `GIT_NAME=… GIT_EMAIL=…`); on Linux the systemd
    `ssh-agent.socket` plus an `AddKeysToAgent` / `IdentityAgent` block in `~/.ssh/config`, so a key's
    passphrase is asked once per login
-3. **repos**: clone or fast-forward `zsh`, `tmux`, `nvim`, `archminimal-hypr`, `archminimal-greeter` (a clone made
+3. **repos**: clone or fast-forward `zsh`, `tmux`, `nvim`, `archminimal-hypr`, `archminimal-greeter`, `archminimal-security` (a clone made
    before a repo was renamed is found under its old name and pointed at the new one)
 4. **zsh**: tools, link `~/.zshrc`, make zsh the login shell
    **tmux**: tools, link `~/.config/tmux`, plugins
@@ -110,6 +112,9 @@ to `/opt/archminimal/plugins` (ADR-0010); pull the repos first (`make update`) s
    the way back until then. Run `make remove-sddm` from a terminal in the Hyprland session greetd started: it
    lists what is left of SDDM and, once you confirm, removes it completely (packages and their
    cached downloads, config, state, logs, the `sddm` user); the snapshot from step 1 is the way back. Nothing to do on a machine without SDDM
+12. **security**: asks, then the hardening baseline's own installer (firewall, DNS over TLS, NTS time, HTTPS mirrors,
+   kernel and boot settings, mounts, PAM, locked root, audit) and its check; reboot for the boot parameters.
+   Run by `make all` only once that repo is on `main` with its ADR 0001 accepted; undo: its README, "If something breaks"
 
 ## License
 
