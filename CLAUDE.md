@@ -3,7 +3,7 @@
 Formerly `linux_setup` (renamed on GitHub; old URLs redirect).
 
 One command to set up the archminimal environment: clones the component repos (`zsh`, `tmux`, `nvim`,
-`archminimal-hypr`, `archminimal-greeter`, `archminimal-browser`, `archminimal-security`) into `/opt/archminimal` (ADR-0007: outside home, owned by the user) and runs each one's own installer in order. Arch for
+`archminimal-hypr`, `archminimal-greeter`, `archminimal-browser`, `archminimal-security`) into `/opt/archminimal` (ADR-0007: outside home; on Linux root owns and fetches them, ADR-0013) and runs each one's own installer in order. Arch for
 everything, macOS for the shell and editor parts. What each step does: `README.md`.
 
 ## Commands
@@ -17,6 +17,9 @@ everything, macOS for the shell and editor parts. What each step does: `README.m
   its origin URL (or a pre-rename name from `old_name`, which `setup repos` then re-points); `refuse_foreign` stops on another repo's checkout at the fallback
   `$PROJECTS/<name>`; one `cmd_<step>` function per step.
 - `Makefile`: thin wrappers with help text. `Brewfile`: macOS packages.
+- `etc/github_known_hosts`: GitHub's SSH host keys, pinned for root's git (`rgit`). Refresh from
+  `gh api meta -q '.ssh_keys[]'` if GitHub rotates them.
+- `test/root-owned-checkouts.sh`: `make test-container` (Docker): the ADR-0013 move, `try`, back to main.
 - `docs/adr/`: decision records (`NNNN-*.adr`, index `README.md`); read the one for a decision before changing it.
 
 ## Conventions
@@ -26,5 +29,10 @@ everything, macOS for the shell and editor parts. What each step does: `README.m
   repo means updating `REPOS`, its `cmd_*`, `cmd_status`, `cmd_check` and the README table together; a
   GitHub rename (history kept) also gets an `old_name` entry. A copy into a fresh repo (like
   `sddm-login` → `archminimal-greeter`) must not: its history is unrelated, so pulling would fail.
+- Linux (ADR-0013): `ROOT_REPOS` (setup, hypr, greeter, browser, security) are root's: git that writes in
+  them runs as root through `rgit` (never the user's `git`), and steps that use one need it and setup itself
+  root's alone (`root_tree_ok` in `require_repo`). zsh, tmux, nvim stay the user's (`user_pull`). `drop_sudo`
+  before any step that runs the user's own code (plugins, installers). Read-only git as the user is fine
+  (`safe.directory`). Test changes to this with `make test-container`.
 - Public repo: no machine names, keys or personal paths beyond `/opt/archminimal`.
 - Changes go through `github-flow` (squash only).

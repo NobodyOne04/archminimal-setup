@@ -9,7 +9,8 @@
 #   git       your git name and email in ~/.gitconfig (GIT_NAME, GIT_EMAIL or asks);
 #             Linux: ssh-agent, so a key's passphrase is asked once per login (ADR-0009)
 #   packages  macOS: install everything in the Brewfile (brew bundle)
-#   repos     create $PROJECTS (/opt/archminimal) if needed, clone missing repos, fast-forward the rest
+#   repos     create $PROJECTS (/opt/archminimal) if needed, clone missing repos, fast-forward the rest;
+#             on Linux root owns and fetches them, yours move to ~/projects (ADR-0013)
 #   zsh       shell (zsh repo: deps, link, login shell)
 #   tmux      tmux (tmux repo: deps, link ~/.config/tmux, plugins)
 #   python    Python + uv (projects, venvs, CLI tools, other Python versions)
@@ -25,7 +26,8 @@
 #             browser greeter remove-sddm security  (snapshot only on a btrfs root; browser and
 #             security ask first)
 #   status    branch / changes / links for every repo, tool versions
-#   update    pull every repo, then update plugins
+#   update    pull every repo (back to main after a try), then update plugins
+#   try <repo> <branch>  Linux: root fetches a pushed branch into its checkout and installs it
 #   check     run each repo's own checks
 #   packages-check  macOS: list packages installed but not in the Brewfile
 #   packages-clean  macOS: uninstall those (asks first)
@@ -68,6 +70,93 @@ confirm() {
 
 need_arch() { (( IS_ARCH )) || die "'$1' needs Arch Linux (pacman); this is $OS."; }
 
+# ---------- root-owned checkouts (ADR-0013) ----------
+# On Linux root owns the checkouts and fetches them: setup runs `sudo make` in them, so nothing a
+# user can change may be in them. macOS runs no repo code as root: there the user owns them.
+ROOT_OWNED=0; [[ $OS == linux ]] && ROOT_OWNED=1
+SELF=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+KNOWN_HOSTS=$SELF/etc/github_known_hosts
+owned_by_root() { [[ $(stat -c %u -- "$1" 2>/dev/null) == 0 ]]; }
+# The repos whose code root runs; zsh, tmux and nvim stay the user's (ADR-0013).
+ROOT_REPOS=(archminimal-hypr archminimal-greeter archminimal-browser archminimal-security archminimal-setup)
+is_root_repo() { [[ " ${ROOT_REPOS[*]} " == *" $1 "* ]]; }
+# Root's alone: the tree root-owned, nothing in it writable by group or others, no symlink (none
+# is committed), and every folder above it root-owned and not writable by others either.
+# "shallow": only the folder itself and those above it.
+root_tree_ok() {
+  local d=$1 depth=()
+  [[ ${2:-} == shallow ]] && depth=(-maxdepth 0)
+  [[ $d == /* && -e $d ]] || return 1
+  [[ -z $(find "$d" "${depth[@]}" \( -type l -o ! -user root -o -perm /022 \) -print -quit 2>&1) ]] || return 1
+  while [[ $d != / ]]; do
+    d=$(dirname -- "$d")
+    [[ -z $(find "$d" -maxdepth 0 \( ! -user root -o -perm /022 \) -print 2>&1) ]] || return 1
+  done
+}
+(( EUID )) || die "run setup as your user: it calls sudo itself, and as root it would run your zsh, tmux and nvim code as root (ADR-0013)"
+# The user's git trusts root's checkouts in this run (dry runs included; ensure_safe_dir makes it
+# last), and runs nothing of the user's config (hooks, fsmonitor, pager) while sudo may be open.
+if (( ROOT_OWNED )); then
+  export GIT_CONFIG_COUNT=4 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PROJECTS/*" \
+    GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=/dev/null GIT_CONFIG_KEY_2=core.fsmonitor \
+    GIT_CONFIG_VALUE_2=false GIT_CONFIG_KEY_3=core.pager GIT_CONFIG_VALUE_3=cat
+fi
+HOSTS_COPY='' STAGE=''   # root-owned temp files of this run only, never ones from the environment
+root_tmp_cleanup() {
+  [[ -z $HOSTS_COPY ]] || sudo -n rm -f -- "$HOSTS_COPY" 2>/dev/null || true
+  [[ -z $STAGE ]] || sudo -n rm -rf -- "$STAGE" 2>/dev/null || true
+}
+# One setup at a time changes root's checkouts: what is checked is what is installed.
+setup_lock() {
+  (( DRY_RUN )) && return 0
+  exec 9>"${XDG_RUNTIME_DIR:-$HOME}/.archminimal-setup.lock" && flock -n 9 ||
+    die "another setup is running; let it finish, then again"
+}
+# A commit root takes holds no symlink (ADR-0013): checked before it reaches a work tree.
+links_free() { local t; t=$(git -c safe.directory="$1" -C "$1" ls-tree -r "$2") || return 1; ! grep -q '^120000 ' <<<"$t"; }
+# Root's clone of one of root's repos: checked out only once its commit is links_free.
+root_clone() {
+  rgit clone --quiet --no-hardlinks --no-checkout "$1" "$2" || return 1
+  if (( ! DRY_RUN )) && ! links_free "$2" HEAD; then
+    warn "$1 has a symlink: root's checkouts hold none (ADR-0013)"; run sudo rm -rf -- "$2"; return 1
+  fi
+  rgit -C "$2" reset --hard --quiet
+}
+# No changes in root's checkout: what is installed is exactly the commit.
+root_clean() { (( DRY_RUN )) && return 0; local st; st=$(git -C "$1" status --porcelain) && [[ -z $st ]]; }
+
+# Root's ssh borrows the user's agent (it never sees the key); the key is loaded first, since
+# root's ssh reads no config and so has no AddKeysToAgent.
+agent_socket() {
+  local s=${SSH_AUTH_SOCK:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/ssh-agent.socket}
+  (( DRY_RUN )) && { echo "$s"; return; }
+  [[ -S $s ]] || die "no ssh-agent at $s: run 'setup git' (or start one), then again"
+  SSH_AUTH_SOCK=$s ssh-add -l >/dev/null 2>&1 || SSH_AUTH_SOCK=$s ssh-add >&2 || die "no key in the ssh-agent"
+  echo "$s"
+}
+
+# git as root: GitHub's pinned host keys, and nobody's ssh or git config (a ProxyCommand, hook
+# or fsmonitor in them would run as root). umask 022: the user reads the files, only root writes.
+rgit() {
+  local sock=
+  if [[ $GIT_BASE != http* && $GIT_BASE != /* ]]; then   # ssh only: https and a local mirror need no key
+    sock=$(agent_socket) || return 1
+  fi
+  run sudo env -i PATH=/usr/bin:/bin HOME=/root SSH_AUTH_SOCK="$sock" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    GIT_SSH_COMMAND="ssh -F none -o UserKnownHostsFile=$KNOWN_HOSTS -o StrictHostKeyChecking=yes -o BatchMode=yes" \
+    sh -c 'umask 022 && exec git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat "$@"' git "$@"
+}
+
+# git refuses a repository someone else owns; root owns these, so the user's git may trust them
+ensure_safe_dir() {
+  (( DRY_RUN )) || root_tree_ok "$PROJECTS" shallow || return 0
+  git config --file "$GITCONFIG" --get-all safe.directory 2>/dev/null | grep -qxF "$PROJECTS/*" ||
+    run git config --file "$GITCONFIG" --add safe.directory "$PROJECTS/*"
+}
+
+# before the user's own code runs (plugins, installers that load them): no sudo left open for it
+drop_sudo() { if (( ROOT_OWNED )); then run sudo -k; fi; }
+
 # A password or token in GIT_BASE would be printed by every step and saved in each clone's
 # .git/config: refuse it without echoing it. Use a git credential helper instead.
 # Anywhere in it, not only at the start: git also takes <helper>::<url>.
@@ -80,6 +169,7 @@ need_arch() { (( IS_ARCH )) || die "'$1' needs Arch Linux (pacman); this is $OS.
 old_name() {
   case $1 in
     archminimal-hypr) echo hyprland ;;
+    archminimal-setup) echo linux_setup ;;
   esac
 }
 
@@ -133,8 +223,15 @@ require_repo() {
   local d; d=$(repo_dir "$1")
   [[ -d $d/.git ]] || (( DRY_RUN )) || die "$1 is not cloned yet: run 'setup repos' first."
   refuse_foreign "$d" "$1"
-  # some steps run `sudo make` in it: nobody else may be able to swap its files
-  [[ -O $PROJECTS && -O $d ]] || (( DRY_RUN )) || die "$d or $PROJECTS is not owned by $USER: fix with 'sudo chown $USER' before running this step."
+  # some steps run `sudo make` in it: on Linux only root may be able to change it, or setup (ADR-0013)
+  if (( ROOT_OWNED )) && is_root_repo "$1"; then
+    (( DRY_RUN )) || root_tree_ok "$d" || die "$d is not root's alone: run 'setup repos' first (ADR-0013)"
+    (( DRY_RUN )) || root_tree_ok "$SELF" || die "setup runs from $SELF, which a user can change: run $PROJECTS/archminimal-setup/bin/setup (ADR-0013)"
+  elif (( ROOT_OWNED )); then
+    [[ -O $d ]] || (( DRY_RUN )) || die "$d is not owned by $USER: run 'setup repos' first."
+  else
+    [[ -O $PROJECTS && -O $d ]] || (( DRY_RUN )) || die "$d or $PROJECTS is not owned by $USER: fix with 'sudo chown $USER' before running this step."
+  fi
   echo "$d"
 }
 
@@ -238,6 +335,7 @@ cmd_git() {
     run git config --file "$GITCONFIG" "user.$key" "${val:-<your $key>}"
   done
   [[ $OS == linux ]] || { info "macOS: the system ssh-agent and Keychain hold the passphrase"; return 0; }
+  ensure_safe_dir
   step "ssh-agent"
   # systemd's user socket starts the agent on first use; ssh finds it through
   # IdentityAgent (so no SSH_AUTH_SOCK is needed in any shell or session), and
@@ -287,8 +385,19 @@ cmd_packages_clean() {
   confirm "uninstall the packages listed above?" && run brew bundle cleanup --file="$BREWFILE" --force
 }
 
+user_pull() {
+  local r=$1 d=$2
+  if [[ -n $(git -C "$d" status --porcelain) ]]; then
+    warn "$r: local changes, not pulling (${d/#$HOME/\~})"
+  else
+    run git -C "$d" pull --ff-only --quiet || die "$r: pull failed (${d/#$HOME/\~})"
+    ok "$r up to date"
+  fi
+}
+
 cmd_repos() {
   step "repositories"
+  if (( ROOT_OWNED )); then root_repos; return; fi
   cmd_folder
   local r d
   for r in "${REPOS[@]}"; do
@@ -298,12 +407,7 @@ cmd_repos() {
       if [[ $(git -C "$d" remote get-url origin) != "$(repo_url "$r")" ]]; then
         run git -C "$d" remote set-url origin "$(repo_url "$r")" && ok "$r: origin now $(repo_url "$r") (renamed)"
       fi
-      if [[ -n $(git -C "$d" status --porcelain) ]]; then
-        warn "$r: local changes, not pulling (${d/#$HOME/\~})"
-      else
-        run git -C "$d" pull --ff-only --quiet || die "$r: pull failed (${d/#$HOME/\~})"
-        ok "$r up to date"
-      fi
+      user_pull "$r" "$d"
     else
       run git clone --quiet "$(repo_url "$r")" "$d" || die "$r: clone failed"
       ok "$r cloned"
@@ -311,7 +415,152 @@ cmd_repos() {
   done
 }
 
-# $PROJECTS is a system folder owned by the user: created once with sudo, then
+# Linux (ADR-0013). Root owns the repos whose code root runs, and only root changes them: a
+# checkout of one the user owns moves to ~/projects as the user's working copy (local changes
+# kept) and root's fresh clone takes its place, so the links in home stay valid. zsh, tmux and
+# nvim stay the user's (nothing in them runs as root), cloned by root once and handed over.
+root_repos() {
+  local r d moves=() all=("${REPOS[@]}" archminimal-setup) self_moves=0
+  local -A at
+  [[ $PROJECTS == /*/* ]] || die "PROJECTS must be an absolute path below a top folder (like /opt/archminimal): $PROJECTS"
+  setup_lock
+  [[ ! -L $PROJECTS ]] || die "$PROJECTS is a link: set PROJECTS to the real folder; nothing changed"
+  # Every folder above $PROJECTS must be root's alone too, or root's checkouts can be swapped.
+  if (( ! DRY_RUN )) && ! root_tree_ok "$(dirname -- "$PROJECTS")" shallow; then
+    die "a folder above $PROJECTS can be changed by a user: root's checkouts need a path only root controls, like /opt/archminimal (ADR-0013); nothing changed"
+  fi
+  # Root's setup only; once, the user's own setup in $PROJECTS may move itself (the first run).
+  if ! root_tree_ok "$SELF" && (( ! DRY_RUN )); then
+    [[ $SELF == "$(repo_dir archminimal-setup)" ]] && ! owned_by_root "$SELF" ||
+      die "setup runs from $SELF, which a user can change: run $PROJECTS/archminimal-setup/bin/setup (ADR-0013)"
+  fi
+  for r in "${all[@]}"; do
+    d=$(repo_dir "$r"); refuse_foreign "$d" "$r"; at[$r]=$d
+    [[ -f $d/.git ]] && die "${d/#$HOME/\~} is a git worktree: move it with 'git worktree move' first; nothing changed"
+    if [[ -d $d/.git ]] && (( $(git -C "$d" worktree list --porcelain | grep -c '^worktree ') > 1 )); then
+      die "${d/#$HOME/\~} has linked worktrees: 'git worktree remove' them first; nothing changed"
+    fi
+    is_root_repo "$r" && [[ -e $d ]] || continue
+    if ! owned_by_root "$d"; then
+      [[ ! -e $HOME/projects/${d##*/} ]] || die "${d/#$HOME/\~} is yours and ~/projects/${d##*/} exists already: move one away; nothing changed"
+      moves+=("$r")
+      [[ $d == "$SELF" ]] && self_moves=1
+    elif ! root_tree_ok "$d" && (( ! DRY_RUN )); then
+      die "${d/#$HOME/\~} is root's, but someone else could change part of it: sudo mv it away, then 'setup repos' clones it fresh; nothing changed"
+    fi
+  done
+  # A folder about to change owner or mode holds only these repos and plugins, whoever owns it
+  # now: someone's projects folder, or /opt itself, is never taken over.
+  if [[ -d $PROJECTS ]] && [[ $(stat -c '%u %a %G' "$PROJECTS") != "0 750 $(id -gn)" ]]; then
+    local e name known
+    [[ -r $PROJECTS && -x $PROJECTS ]] || die "can't list $PROJECTS: root takes over only a folder you can see is just these repos; nothing changed"
+    for e in "$PROJECTS"/* "$PROJECTS"/.[!.]*; do
+      [[ -e $e ]] || continue; name=${e##*/} known=0
+      [[ $name == plugins ]] && known=1
+      for r in "${all[@]}"; do [[ ${at[$r]##*/} == "$name" && -d $e/.git ]] && known=1; done
+      (( known )) || die "$PROJECTS also holds $name: root takes over only a folder of these repos (ADR-0013); move it away, or set PROJECTS; nothing changed"
+    done
+  fi
+  local ssh=0; [[ $GIT_BASE == http* || $GIT_BASE == /* ]] || ssh=1
+  (( ! ssh )) || agent_socket >/dev/null || exit 1
+  # Moving this checkout away takes its pinned host keys with it: root's ssh uses a root-owned
+  # copy for this run, removed before sudo is dropped (or, failing that, at exit if sudo still can).
+  if (( ssh && ${#moves[@]} )); then
+    if (( DRY_RUN )); then info "would copy the pinned host keys to a root-owned temp file (sudo)"
+    else
+      HOSTS_COPY=$(sudo mktemp) && sudo install -m 0644 "$KNOWN_HOSTS" "$HOSTS_COPY" || die "could not copy the pinned host keys"
+      trap root_tmp_cleanup EXIT
+      KNOWN_HOSTS=$HOSTS_COPY
+    fi
+  fi
+  if (( ${#moves[@]} )); then
+    info "yours, so root can't trust them (ADR-0013); each becomes your working copy in ~/projects"
+    info "(local changes kept), and root clones a fresh one in its place:"
+    for r in "${moves[@]}"; do info "  ${at[$r]/#$HOME/\~} → ~/projects/${at[$r]##*/}"; done
+    confirm "move them?" || die "nothing changed"
+    # Clone first, into a folder only root can change (in $PROJECTS, still the user's, a user could
+    # swap a clone): a failed clone changes nothing.
+    local stage='<root temp folder>'
+    # readable by the user's group, as $PROJECTS will be: setup's own git checks the clones
+    if (( ! DRY_RUN )); then
+      stage=$(sudo mktemp -d) && STAGE=$stage && trap root_tmp_cleanup EXIT &&
+        sudo chown "root:$(id -gn)" "$stage" && sudo chmod 0750 "$stage" || die "could not make a staging folder; nothing changed"
+    fi
+    for r in "${moves[@]}"; do
+      root_clone "$(repo_url "$r")" "$stage/${at[$r]##*/}" || { run sudo rm -rf -- "$stage"; die "$r: clone failed; nothing moved"; }
+    done
+    run mkdir -p "$HOME/projects"
+    for r in "${moves[@]}"; do
+      d=${at[$r]}; run mv "$d" "$HOME/projects/${d##*/}" || die "$r: move failed (${d/#$HOME/\~})"
+    done
+    # The folder is root's before root's clones go in: from here no user can put anything in it.
+    root_folder
+    for r in "${moves[@]}"; do
+      d=${at[$r]}
+      if (( ! DRY_RUN )) && [[ -e $d || -L $d ]]; then
+        run sudo rm -rf -- "$stage"
+        die "${d/#$HOME/\~} appeared again during the move: sudo mv it away, then 'setup repos' again"
+      fi
+      run sudo mv -T "$stage/${d##*/}" "$d" || die "$r: move failed (${d/#$HOME/\~})"
+      ok "$r: root's now; yours is ~/projects/${d##*/}"
+    done
+    run sudo rmdir -- "$stage"; STAGE=
+  fi
+  root_folder
+  ensure_safe_dir
+  # root's part first; the user's repos only after sudo is dropped (their git hooks are the user's)
+  for r in "${all[@]}"; do
+    d=${at[$r]}
+    if [[ ! -d $d/.git ]]; then
+      # no hard links: a local mirror's objects must not change owner below
+      if is_root_repo "$r"; then root_clone "$(repo_url "$r")" "$d" || die "$r: clone failed"
+      else rgit clone --quiet --no-hardlinks "$(repo_url "$r")" "$d" && run sudo chown -R "$USER:$(id -gn)" "$d" || die "$r: clone failed"; fi
+      ok "$r cloned"
+    elif is_root_repo "$r"; then
+      # checked again now that the folder is root's: before, a user could swap it
+      (( DRY_RUN )) || root_tree_ok "$d" || die "${d/#$HOME/\~} changed since setup checked it: someone else could change part of it; sudo mv it away, then 'setup repos' again"
+      [[ $(git -C "$d" remote get-url origin) == "$(repo_url "$r")" ]] ||
+        { rgit -C "$d" remote set-url origin "$(repo_url "$r")" && ok "$r: origin now $(repo_url "$r") (renamed)"; }
+      # detached after 'setup try': back to main
+      root_clean "$d" || die "$r: root's checkout has local changes: sudo git -C ${d/#$HOME/\~} stash them, or move it away; nothing changed"
+      [[ $(git -C "$d" symbolic-ref -q --short HEAD) == main ]] || rgit -C "$d" checkout --quiet main || die "$r: checkout main failed"
+      rgit -C "$d" fetch --quiet origin main || die "$r: fetch failed (${d/#$HOME/\~})"
+      local c=FETCH_HEAD
+      (( DRY_RUN )) || c=$(git -C "$d" rev-parse --verify 'FETCH_HEAD^{commit}') || die "$r: nothing fetched"
+      if (( ! DRY_RUN )) && ! links_free "$d" "$c"; then die "$r: main has a symlink: root's checkouts hold none (ADR-0013); not updated"; fi
+      rgit -C "$d" merge --ff-only --quiet "$c" || die "$r: pull failed (${d/#$HOME/\~})"
+      ok "$r up to date"
+    fi
+  done
+  if [[ -n $HOSTS_COPY ]]; then run sudo rm -f -- "$HOSTS_COPY"; HOSTS_COPY=; fi
+  [[ -n $STAGE ]] || trap - EXIT
+  drop_sudo
+  for r in "${all[@]}"; do
+    d=${at[$r]}
+    is_root_repo "$r" || [[ ! -d $d/.git ]] || user_pull "$r" "$d"
+  done
+  if (( self_moves )); then
+    step "setup moved"
+    info "this run's setup is your working copy now; go on from root's: make -C ${at[archminimal-setup]} <step>"
+    exit 0
+  fi
+}
+
+# Linux: $PROJECTS is root's, readable by the user's group (the links in home point into it),
+# closed to everyone else; the plugins folder and zsh, tmux, nvim in it stay the user's.
+root_folder() {
+  local g; g=$(id -gn)
+  if [[ ! -d $PROJECTS ]]; then run sudo install -d -m 0750 -o root -g "$g" "$PROJECTS"
+  elif ! owned_by_root "$PROJECTS" || [[ $(stat -c '%a %G' "$PROJECTS") != "750 $g" ]]; then
+    run sudo chown "root:$g" "$PROJECTS" || die "could not make $PROJECTS root's"
+    run sudo chmod 0750 "$PROJECTS" || die "could not set $PROJECTS to 0750"
+  fi
+  (( DRY_RUN )) || { root_tree_ok "$PROJECTS" shallow && [[ $(stat -c '%a %G' "$PROJECTS") == "750 $g" ]]; } ||
+    die "$PROJECTS is not root's alone after setting it: stopped before root's clones go in"
+  [[ -d $PROJECTS/plugins ]] || run sudo install -d -m 0700 -o "$USER" -g "$g" "$PROJECTS/plugins"
+}
+
+# macOS: $PROJECTS is a system folder owned by the user: created once with sudo, then
 # pulls and edits need none.
 # Mode 0700: the repos are private, and outside home nothing else hides them.
 cmd_folder() {
@@ -331,6 +580,7 @@ cmd_folder() {
 cmd_migrate() {
   local old=${OLD_PROJECTS:-$HOME/projects} r src dst me
   step "migrate ${old/#$HOME/\~} → $PROJECTS"
+  (( ROOT_OWNED )) && die "Linux (ADR-0013): move with setup's ADR-0012 tag first, then 'setup repos' from $PROJECTS: README, 'Moving from ~/projects'"
   [[ $old != "$PROJECTS" ]] || die "nothing to do: PROJECTS is already $old"
   cmd_folder
   me=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -424,8 +674,11 @@ migrate_plugins() {
 
 cmd_zsh() {
   step "zsh"
+  drop_sudo
   local d; d=$(require_repo zsh)
-  run make -C "$d" install
+  run make -C "$d" deps
+  drop_sudo
+  run make -C "$d" link
   if [[ $OS == linux && $(getent passwd "$USER" | cut -d: -f7) != */zsh ]]; then
     run make -C "$d" chsh
   fi
@@ -433,8 +686,12 @@ cmd_zsh() {
 
 cmd_tmux() {
   step "tmux"
+  drop_sudo
   local d; d=$(require_repo tmux)
-  run make -C "$d" install
+  # packages (sudo) first, then no sudo left open for the plugin code
+  run make -C "$d" deps
+  drop_sudo
+  run make -C "$d" link update
 }
 
 cmd_python() {
@@ -467,12 +724,16 @@ cmd_go() {
 
 cmd_nvim() {
   step "nvim"
+  drop_sudo
   local d; d=$(require_repo nvim)
-  run make -C "$d" install
+  run make -C "$d" tools
+  drop_sudo
+  run make -C "$d" link sync lsp notebook
 }
 
 cmd_claude() {
   step "Claude Code"
+  drop_sudo
   local v
   if v=$(tool_version claude); then
     ok "already installed: $v (it updates itself; 'claude update' updates now)"
@@ -748,18 +1009,31 @@ cmd_all() {
     info "skipping desktop and login screen (Arch only)"
   fi
   step "done"
-  if (( IS_ARCH )); then info "reboot: the archminimal login screen starts Hyprland"; else info "open a new terminal for zsh"; fi
+  if (( IS_ARCH )); then
+    info "reboot: the archminimal login screen starts Hyprland"
+    info "later root installs, if root can log in (the security baseline locks it): safest from a root login on a"
+    info "text console (Ctrl+Alt+F3), away from your shell:"
+    info "  make -C $PROJECTS/archminimal-{greeter,browser,security} install, make -C $PROJECTS/archminimal-hypr privacy"
+    info "  (never zsh, tmux or nvim as root: those are yours; ADR-0013)"
+  else info "open a new terminal for zsh"; fi
   return 0
 }
 
 cmd_status() {
-  local r d
-  for r in "${REPOS[@]}"; do
+  drop_sudo
+  local r d list=("${REPOS[@]}")
+  (( ROOT_OWNED )) && list+=(archminimal-setup)
+  for r in "${list[@]}"; do
     d=$(repo_dir "$r")
     step "$r"
     if [[ ! -e $d/.git ]]; then info "not cloned"; continue; fi
     if ! is_ours "$d" "$r"; then warn "${d/#$HOME/\~} is another repo: not looked at"; continue; fi
-    (( DRY_RUN )) || git -C "$d" fetch --quiet 2>/dev/null || true   # a dry run stays offline
+    # a dry run stays offline; root's checkouts are fetched by root ('setup update')
+    (( DRY_RUN )) || owned_by_root "$d" || git -C "$d" fetch --quiet 2>/dev/null || true
+    if ! git -C "$d" symbolic-ref -q HEAD >/dev/null; then
+      if (( ROOT_OWNED )) && is_root_repo "$r"; then warn "trying $(git -C "$d" rev-parse --short HEAD), not main: 'setup update' goes back"
+      else warn "detached at $(git -C "$d" rev-parse --short HEAD): git switch main there"; fi
+    fi
     info "$(git -C "$d" status -sb | head -1)   ${d/#$HOME/\~}"
     local changes; changes=$(git -C "$d" status --porcelain | wc -l | tr -d ' ')
     (( changes == 0 )) || warn "$changes uncommitted change(s)"
@@ -807,6 +1081,7 @@ cmd_update() {
     warn "browser changed: run 'setup browser'"
   fi
   step "plugins"
+  drop_sudo
   local d
   d=$(repo_dir nvim); is_ours "$d" nvim && run make -C "$d" sync
   d=$(repo_dir zsh);  is_ours "$d" zsh && run make -C "$d" update
@@ -830,6 +1105,7 @@ EOF
 }
 
 cmd_check() {
+  drop_sudo
   local r d target fail=0
   for r in "${REPOS[@]}"; do
     step "$r"
@@ -841,6 +1117,38 @@ cmd_check() {
     run make -s -C "$d" "$target" || fail=1
   done
   (( fail == 0 )) || die "some checks failed"
+}
+
+# A pushed branch, tried before merging (ADR-0013): root fetches it from GitHub into its own
+# checkout, detached, and runs that part's step. `setup update` goes back to main.
+cmd_try() {
+  local r=${1:-} b=${2:-} d
+  [[ -n $r && -n $b ]] || die "usage: setup try <repo> <branch>"
+  (( ROOT_OWNED )) || die "try: Linux only (on macOS the checkouts are yours: git switch in them)"
+  is_root_repo "$r" || die "try: one of ${ROOT_REPOS[*]} (zsh, tmux and nvim are yours: git switch in them)"
+  git check-ref-format --branch "$b" >/dev/null 2>&1 || die "not a branch name: $b"
+  d=$(require_repo "$r")
+  setup_lock
+  step "try $r $b"
+  rgit -C "$d" fetch --quiet origin "refs/heads/$b" || die "$b: not on GitHub (push it first)"
+  # the exact commit shown is the one installed: FETCH_HEAD can move meanwhile
+  local c=FETCH_HEAD
+  (( DRY_RUN )) || c=$(git -C "$d" rev-parse --verify 'FETCH_HEAD^{commit}') || die "$b: nothing fetched"
+  if (( ! DRY_RUN )) && ! links_free "$d" "$c"; then
+    die "$b has a symlink: root's checkouts hold none (ADR-0013); nothing changed"
+  fi
+  root_clean "$d" || die "${d/#$HOME/\~} has local changes: try installs only the commit; nothing changed"
+  (( DRY_RUN )) || git --no-pager -C "$d" log -1 --format='  %h %s (%an, %ar)' "$c"
+  confirm "check this out in ${d/#$HOME/\~} and install it?" || { info "nothing changed"; return 0; }
+  rgit -C "$d" checkout --quiet --detach "$c"
+  case $r in
+    archminimal-hypr) cmd_desktop ;;
+    archminimal-greeter) cmd_greeter ;;
+    archminimal-browser) cmd_browser ;;
+    archminimal-security) cmd_security ;;
+    archminimal-setup) info "run it from there: make -C ${d/#$HOME/\~} <step>" ;;
+  esac
+  info "back to main: setup update"
 }
 
 cmd_ssh_key() {
@@ -875,6 +1183,7 @@ cmd=${1:-}; [[ -n $cmd ]] || { usage; exit 2; }
 case $cmd in
   doctor|base|git|repos|zsh|tmux|python|go|nvim|claude|desktop|greeter|all|status|update|check|migrate) "cmd_$cmd" ;;
   ssh-key) cmd_ssh_key ;;
+  try) cmd_try "${2:-}" "${3:-}" ;;
   snapshot) cmd_snapshot "${2:-}" ;;
   remove-sddm) cmd_remove_sddm ;;
   security) cmd_security ;;

@@ -30,9 +30,10 @@ sudo pacman -S --needed git make openssh
 # the repos are private: give this machine a GitHub SSH key
 ssh-keygen -t ed25519 && cat ~/.ssh/id_ed25519.pub   # add it at https://github.com/settings/ssh/new
 
-# the repos live in /opt/archminimal, outside home (owned by you and private to you; no sudo after this)
-sudo install -d -m 0700 -o "$USER" -g "$(id -gn)" /opt/archminimal
-git clone git@github.com:NobodyOne04/archminimal-setup.git /opt/archminimal/archminimal-setup
+# the repos live in /opt/archminimal, outside home: root owns them and only root changes them,
+# readable by you, closed to other users (ADR-0013). Setup is public, so root fetches it over HTTPS.
+sudo install -d -m 0750 -o root -g "$(id -gn)" /opt/archminimal
+sudo sh -c 'umask 022 && git clone https://github.com/NobodyOne04/archminimal-setup.git /opt/archminimal/archminimal-setup'
 cd /opt/archminimal/archminimal-setup
 make doctor     # checks tools and GitHub access, shows the plan
 make all        # snapshot of /, base packages, git identity + ssh-agent, repos, zsh, python, go, nvim, claude, desktop, login screen, remove SDDM
@@ -47,11 +48,20 @@ every command without running it, e.g. `make all DRY_RUN=1`.
 Machines set up before the repos moved to `/opt/archminimal` (ADR-0007): from a TTY (or restart the bar after),
 
 ```bash
-cd ~/projects/archminimal-setup && git pull && make migrate
+cd ~/projects/archminimal-setup && git pull && make migrate   # macOS: this is all
 ```
 
-It moves every clone (uncommitted work included), relinks the configs in home, moves this repo last and leaves
-`~/projects` to delete. Then it moves the plugins zsh, tmux and nvim downloaded (`~/.local/share/{zinit,tmux,nvim}`)
+On Arch, `make migrate` needs setup from before ADR-0013, then root takes its repos over:
+
+```bash
+cd ~/projects/archminimal-setup && git pull && git checkout ADR-0012 && make migrate
+git -C /opt/archminimal/archminimal-setup switch main && git -C /opt/archminimal/archminimal-setup pull --ff-only
+make -C /opt/archminimal/archminimal-setup repos
+```
+
+It moves every clone (uncommitted work included), relinks the configs in home and moves this repo last. On
+macOS `~/projects` is then left to delete; on Arch keep it: `make repos` puts your working copies of root's repos
+there (local changes and stashes included). Then it moves the plugins zsh, tmux and nvim downloaded (`~/.local/share/{zinit,tmux,nvim}`)
 to `/opt/archminimal/plugins` (ADR-0010); pull the repos first (`make update`) so they look there.
 
 ## Everyday
@@ -59,7 +69,8 @@ to `/opt/archminimal/plugins` (ADR-0010); pull the repos first (`make update`) s
 | Command | What |
 |---|---|
 | `make status` | each repo's branch, unpushed or uncommitted work, whether its links are in place; the security baseline's check summary (Arch); the browser's check summary (Arch); tool versions |
-| `make update` | pull every repo (fast-forward only; repos with local changes are left alone), update plugins; says when the security baseline or the browser changed (a pull never installs either) |
+| `make update` | root pulls every repo (fast-forward only, back to `main` after a `try`), then plugins are updated as you; says when the security baseline or the browser changed (a pull never installs either) |
+| `make try REPO=… BRANCH=…` | Arch: root fetches a pushed branch into its checkout and installs that part, to test it before merging; `make update` goes back to `main` |
 | `make check` | run each repo's own checks (zsh startup, nvim startup, Hyprland, greeter, browser and security lint); fails if a repo isn't cloned |
 | `make browser` | (re)install the hardened browser: asks first, then its deps, install and check |
 | `make security` | (re)apply the security baseline: asks first, runs its installer and check; reboot after |
@@ -70,6 +81,27 @@ to `/opt/archminimal/plugins` (ADR-0010); pull the repos first (`make update`) s
 | `make ssh-key` | create a key if missing and show where to add it |
 | `make packages` | macOS: install everything in the `Brewfile` |
 | `make packages-check` / `packages-clean` | macOS: list / remove packages that are installed but not in the `Brewfile` |
+
+## Changing a repo (Arch)
+
+`archminimal-setup`, `-hypr`, `-greeter`, `-browser` and `-security` in `/opt/archminimal` are root's (ADR-0013):
+setup runs `sudo make` in them, so nothing running as you may be able to change them. `zsh`, `tmux` and `nvim`
+stay yours: edit them in place as before. For root's repos, edit your own clone, on any machine:
+
+- `git clone git@github.com:NobodyOne04/<repo>.git ~/projects/<repo>`, edit, commit, push, PR, merge; then
+  `make update` brings it to `/opt/archminimal`.
+- Hyprland and kitty config live: `make install` in your clone of `archminimal-hypr` points the links at it;
+  `make desktop` points them back.
+- Root parts (browser, login screen, security, camera switch, setup itself) before merging: push the branch,
+  then `make try REPO=archminimal-browser BRANCH=bug/x`; `make update` goes back to `main`.
+- Machines set up before ADR-0013: `make repos` once (from a machine you trust) moves your checkouts of
+  root's repos to `~/projects` as working copies, local changes included, and root clones fresh ones in
+  their place. It stops before changing anything if `/opt/archminimal` holds other things.
+- Machines from before ADR-0007 (repos in `~/projects`): see [Moving from ~/projects](#moving-from-projects).
+- Root installs are safest from a root login on a text console (Ctrl+Alt+F3), e.g.
+  `make -C /opt/archminimal/archminimal-browser install` or `make -C /opt/archminimal/archminimal-hypr privacy`.
+  Malware running as you could fake `sudo` in your shell; that console has no shell of yours. Never run
+  zsh, tmux or nvim targets as root: those repos are yours.
 
 ## How it works
 

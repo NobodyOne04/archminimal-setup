@@ -1,6 +1,6 @@
 # 0007. The archminimal repos live in /opt/archminimal; home only holds links
 
-- Status: Accepted
+- Status: Accepted; on Linux, ownership and "work in place" superseded by [0013](0013-root-runs-only-root-owned-checkouts.adr)
 - Date: 2026-11-18
 
 The component repos are cloned into a system folder, `/opt/archminimal`, owned by the user, instead of
