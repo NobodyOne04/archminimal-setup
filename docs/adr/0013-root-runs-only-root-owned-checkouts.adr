@@ -1,0 +1,111 @@
+# 0013. Root runs code only from root-owned checkouts
+
+- Status: Accepted (approved by the owner in advance, 2026-12-17)
+- Date: 2026-12-17
+- Supersedes: the ownership and "work in place" parts of [0007](0007-repos-live-in-opt-archminimal.adr)
+
+On Arch, the checkouts in `/opt/archminimal` whose code root runs become root-owned, root fetches them
+from GitHub, and every component refuses to run code as root from a checkout a user could change. Until now the user
+owned them, so anything running as the user could plant code that root ran at the next install.
+
+## Technical details
+- **Problem**: setup runs `sudo make install` (greeter, browser, security) and `sudo make privacy`
+  (hypr) in `/opt/archminimal/<repo>`, which 0007 made user-owned. A bad package, editor plugin or a
+  browser escape running as the user can edit those files once; root runs the edit at the next
+  install, unnoticed. One user-level compromise becomes a lasting root one.
+- **Scope**: Linux (Arch) only. On macOS no step runs repo code as root; layout unchanged there.
+- **Ownership**: `/opt/archminimal` is `root:<user's group>` `0750` (the user reads it, so the links in
+  home keep working; other users still can't; nobody but root writes). Root's repos are the ones
+  whose code root runs: `archminimal-setup`, `-hypr`, `-greeter`, `-browser`, `-security`; each,
+  `.git` included, is `root:root`, files `0644`/`0755`, folders `0755` (git runs as root with
+  `umask 022`), no symlinks. `zsh`, `tmux` and `nvim` stay the user's, edited in place as in 0007:
+  nothing in them runs as root (their `make deps`/`tools` lines ask for the password: the fake-`sudo`
+  case under "Not covered"), and root-owned they would break Neovim, whose plugin manager rewrites
+  `lazy-lock.json` on every restore. Root clones them once and hands them over. `/opt/archminimal/plugins`
+  stays the user's too ([0010](0010-plugins-live-in-opt-archminimal.adr)).
+- **Root fetches**: `setup repos`, `setup update` and `setup try` run git as root for root's repos,
+  only in a tree that is root's alone (owner, modes, no links, every folder above it), else they stop:
+  - SSH to GitHub with the user's key through the user's ssh-agent (`sudo env
+    SSH_AUTH_SOCK=…`, set up by `setup git`, [0009](0009-git-identity-and-ssh-agent.adr)); root has no
+    key of its own. No agent: the step stops and says to run `setup git` or start the agent.
+  - root's ssh reads no config file (`-F none`: a `ProxyCommand` in the user's `~/.ssh/config` would
+    run as root) and only GitHub's host keys, pinned in this repo (`etc/github_known_hosts`, from
+    GitHub's published list, copied to a root-owned temp file for each run), with
+    `StrictHostKeyChecking=yes`: a user who controls the agent socket
+    can answer the key challenge but can't redirect root to another server.
+  - Git config as for any root git here: no system or global config, `safe.directory` this repo
+    only, hooks, fsmonitor and pager off. Root only fetches, checks out and fast-forwards.
+  - A commit root takes holds no symlink: clones are checked out, and `main` fast-forwarded, only
+    after its tree is listed and has none, and the commit id checked is the one merged or checked
+    out; a checkout with local or untracked changes, or not on `main`, isn't updated or tried as is.
+    One setup at a time changes root's checkouts (a lock).
+- **The user's git in them**: git refuses a repository another user owns, which would break the
+  prompt's git status, editor git signs and setup's own read-only git calls. `setup git` and
+  `setup repos` add `safe.directory = /opt/archminimal/*` to the user's git config (and setup sets it
+  for its own git calls, dry runs included; written to the config only once the folder is root's): the
+  owner is root, so trusting it is safe. Setup's own git
+  calls run none of the user's git config (hooks, fsmonitor, pager off), since sudo may be open.
+- **Moving an existing machine** (`setup repos` on a user-owned checkout of one of root's repos):
+  root first clones fresh copies into a temp folder only root can change (a failed clone
+  changes nothing), then
+  each user-owned checkout moves to `~/projects/<repo>` (local changes and stashes kept: it becomes
+  the user's working copy) the folder becomes root's, and only then root's clone takes its path (a user can't swap
+  anything in it any more), so the links in home stay valid. Root's checkouts already there are
+  checked again before root's git runs in them. It stops
+  before anything changes if `~/projects/<repo>` exists, a checkout is a git worktree or has linked
+  ones, `$PROJECTS` is a link or can't be listed, a folder above
+  `$PROJECTS` isn't root's alone, or a `$PROJECTS` whose owner or mode would change holds anything but
+  these repos and `plugins` (a folder of other projects, or `/opt` itself, is never taken over).
+  Staged clones of a failed run are removed. `archminimal-setup` moves the same way; the running script finishes from its moved
+  file and asks to be started again from `/opt/archminimal/archminimal-setup`. The folder becomes
+  `root:<group>` `0750`. This one run still trusts the machine as it is (it runs from the user-owned
+  setup, with its pinned host keys): do it on a machine you trust.
+- **Setup itself**: never runs as root (it calls `sudo` itself, and as root it would run zsh, tmux and
+  nvim code as root). On Linux `setup repos` and every step that uses one of root's repos need setup
+  running from its root-owned checkout (`/opt/archminimal/archminimal-setup`), because setup is what
+  calls `sudo`; the user's own copy of setup may only make the first move. A setup change
+  is tried with `setup try archminimal-setup <branch>`, then run from there.
+- **Fresh install** (README): `sudo install -d -m 0750 -o root -g "$(id -gn)" /opt/archminimal`, then
+  `sudo git clone https://github.com/NobodyOne04/archminimal-setup.git /opt/archminimal/archminimal-setup`
+  (setup is public: HTTPS, no key needed, the certificate checks the server).
+- **Working copies** (root's repos only): edits happen in the user's own clones (`~/projects/<repo>`,
+  any machine), go through a PR as now, and reach `/opt/archminimal` with `setup update`. For root's
+  repos this replaces 0007's "one copy, edited in place".
+  - Hyprland and kitty config (in `archminimal-hypr`): `make install` in the working copy points the
+    links at it, for live edits; `setup desktop` points them back at `/opt/archminimal`.
+  - Root parts before merging: `setup try <repo> <branch>`: root fetches that branch from GitHub into
+    its own checkout (detached), shows the commit, asks, then installs exactly that commit; a commit
+    with a symlink is refused before anything is checked out. `setup update`
+    goes back to `main`; `setup status` shows a checkout that isn't on `main`.
+- **Every component refuses**: run as root, every target of hypr, greeter, browser and security
+  (`lint` and `help` too: they run the checkout's scripts) stops before anything runs unless the
+  checkout and each folder above it are root-owned and not group- or world-writable, and the checkout
+  holds no symlink (none is committed; one could lead root to a file a user owns). Run as the user,
+  the targets that call `sudo` themselves (`SUDO_TARGETS`: hypr `deps`, `services`, `privacy`; greeter
+  `deps`, `diagnose`; browser `deps`) are checked the same way, however make reaches them (the check
+  is their prerequisite). The check fails closed: make goes on only if it printed exactly `ok`, a
+  failed `id` counts as root, and the path comes from `pwd -P`, never from make's text. CI runs as a normal user (`runner`, `ci`), so it isn't affected. `tmux`'s
+  `make deps` (a fixed `sudo pacman` line) isn't guarded: that repo also serves macOS.
+  This is not a defence against a file already changed (the change could remove the check); it makes
+  "root only runs root-owned code" the rule everywhere, so a habit of `sudo make install` in a
+  working copy stops at once. Container tests copy the repo as root.
+- **The sudo window**: after a password, sudo asks no more for about 5 minutes in that terminal. Setup
+  runs `sudo -k` before steps that run the user's own code (plugin updates, installers that load
+  plugins), so that code can't use the window; tmux and nvim install their packages first (`make deps`,
+  `make tools`), then sudo goes, then the parts that load plugins. Sudo is also dropped before each of
+  those Makefiles starts and before the user's repos are pulled (their git hooks are the user's).
+- **Not covered**:
+  - malware already running as the user can put a fake `sudo` in the shell's startup files (in home)
+    and catch the password. Installs from a root login on a text console (Ctrl+Alt+F3:
+    `make -C /opt/archminimal/<repo> install`) avoid the user's shell; setup prints this tip;
+  - whoever can merge to the repos on GitHub decides what root installs: keep two-factor login on.
+    `archminimal-greeter` and `archminimal-browser` are private on the free plan, so `main` has no
+    ruleset there and the user's SSH key can push to it directly;
+  - plugin code still runs as the user, as before.
+
+## Technologies and alternatives
+- Involved: git, OpenSSH (`UserKnownHostsFile`, ssh-agent), sudo, GNU find/stat.
+- Alternatives: commit or tag signatures checked by root before an install (GitHub signs squash merges
+  with its own key, so it would only re-check what the account already allows; later, on top of
+  this); signed pacman packages from a local repo (a signing key to protect and build scripts to keep
+  for one machine); keep user ownership and trust the user account (the hole this closes).

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- Root runs code only from root-owned checkouts (ADR-0013): on Linux root owns and fetches setup, hypr, greeter, browser and security in `/opt/archminimal` with GitHub's host keys pinned, your checkouts of them become working copies in `~/projects` (zsh, tmux, nvim stay yours), `make try` installs a pushed branch, no sudo left open for plugin code
+
 ### Fixed
 - Security review: a `GIT_BASE` with a password or token is refused instead of printed and saved; `make migrate` removes only the old links into the repos it moved (or left dangling), so other projects keep theirs; an interrupted `make snapshot` no longer leaves a writable copy of `/home`; dry runs stay offline; `make update` also notices a changed camera polkit action or rule; CI pins `actions/checkout` to a commit and keeps no token
 - Fresh install (Codex audit): `make all` no longer stops at the snapshot when `btrfs-progs` is missing; base installs CPU microcode and Intel GPU and audio firmware; SDDM is removed only from a desktop the new login screen started; a checkout of another repo (host, owner and name checked) is refused; a failed pull stops the run; rollback steps are right for a top-level `/` and a `/home` folder; `make check` fails when a repo is missing

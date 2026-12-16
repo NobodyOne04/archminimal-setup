@@ -3,7 +3,7 @@
 
 SETUP := ./bin/setup $(if $(DRY_RUN),--dry-run) $(if $(YES),--yes)
 .DEFAULT_GOAL := help
-.PHONY: help all tmux doctor base git packages packages-check packages-clean repos zsh python go nvim claude desktop greeter browser security status update check ssh-key migrate snapshot remove-sddm
+.PHONY: help all tmux doctor base git packages packages-check packages-clean repos zsh python go nvim claude desktop greeter browser security status update try check ssh-key migrate snapshot remove-sddm test-container
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"} /^[a-zA-Z_-]+:.*##/ {printf "  \033[36m%-8s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -22,8 +22,12 @@ packages-check: ## macOS: list packages installed but not in the Brewfile
 	@$(SETUP) packages-check
 packages-clean: ## macOS: uninstall packages not in the Brewfile (asks first)
 	@$(SETUP) packages-clean
-repos: ## Clone missing repos into /opt/archminimal (created once, sudo), fast-forward the rest
+repos: ## Clone missing repos into /opt/archminimal, fast-forward the rest (Linux: root owns them, ADR-0013)
 	@$(SETUP) repos
+try: export REPO := $(REPO)
+try: export BRANCH := $(BRANCH)
+try: ## Linux: install a pushed branch before merging: make try REPO=archminimal-browser BRANCH=bug/x
+	@$(SETUP) try "$$REPO" "$$BRANCH"
 zsh: ## Shell: tools, ~/.zshrc link, login shell
 	@$(SETUP) zsh
 tmux: ## tmux: tools, ~/.config/tmux link, plugins
@@ -59,3 +63,5 @@ remove-sddm: ## Snapshot /, then wipe SDDM: packages, config, state, user (Arch)
 	@$(SETUP) remove-sddm
 migrate: ## Move clones from ~/projects and downloaded plugins out of home, relink everything
 	@$(SETUP) migrate
+test-container: ## Mac/Linux with Docker: ADR-0013's move to root-owned checkouts, in a Debian container
+	$(if $(DRY_RUN),@echo would run: )docker run --rm -v "$(CURDIR)":/src:ro debian:trixie /src/test/root-owned-checkouts.sh

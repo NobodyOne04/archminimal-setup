@@ -16,3 +16,4 @@ Decisions behind this repo. Format and statuses: [0001](0001-record-decisions-as
 | [0010](0010-plugins-live-in-opt-archminimal.adr) | Plugins live in /opt/archminimal/plugins, set in each tool's config | Accepted |
 | [0011](0011-security-baseline-as-a-component.adr) | The security baseline is a component, applied by its own step | Accepted |
 | [0012](0012-hardened-browser-as-a-component.adr) | The hardened browser is a component, installed by its own step | Accepted |
+| [0013](0013-root-runs-only-root-owned-checkouts.adr) | Root runs code only from root-owned checkouts | Accepted |
