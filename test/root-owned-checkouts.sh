@@ -1,9 +1,10 @@
 #!/bin/bash
 # ADR-0013 in a Debian container (make test-container): a user-owned /opt/archminimal becomes root's;
-# the user's checkouts of root's repos move to ~/projects, zsh stays the user's; try and back to main.
+# the user's checkouts of root's repos move to ~/projects, zsh, tmux, nvim to ~/.local/src (ADR-0014);
+# try and back to main.
 set -u
 fail=0; bad() { echo "TEST FAIL: $*"; fail=1; }
-apt-get update -qq >/dev/null && apt-get install -y -qq git sudo openssh-client make >/dev/null 2>&1
+apt-get update -qq >/dev/null && apt-get install -y -qq git sudo openssh-client make diffutils >/dev/null 2>&1
 useradd -m -s /bin/bash u && echo 'u ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/u
 ROOT_REPOS="archminimal-hypr archminimal-greeter archminimal-browser archminimal-security archminimal-setup"
 # "GitHub": bare repos, one commit each; setup's from the source under test
@@ -23,6 +24,10 @@ git -C /srv/git/archminimal-hypr.git fetch -q /tmp/w/archminimal-hypr main:featu
 git -C /tmp/w/archminimal-hypr switch -q -c with-link && ln -s /home/u/x /tmp/w/archminimal-hypr/link &&
   git -C /tmp/w/archminimal-hypr add link && git -C /tmp/w/archminimal-hypr -c user.name=t -c user.email=t@t commit -qm link &&
   git -C /srv/git/archminimal-hypr.git fetch -q /tmp/w/archminimal-hypr with-link:feature/link
+# zsh's link step, which setup runs again after moving it (ADR-0014)
+printf 'link:\n\ttouch /tmp/linked-zsh\n' > /tmp/w/zsh/Makefile
+git -C /tmp/w/zsh add Makefile && git -C /tmp/w/zsh -c user.name=t -c user.email=t@t commit -qm link
+git -C /srv/git/zsh.git fetch -q /tmp/w/zsh main:main
 # greeter's status, which setup status calls on Arch
 printf 'status:\n\t@echo greeter status\n' > /tmp/w/archminimal-greeter/Makefile
 git -C /tmp/w/archminimal-greeter add Makefile && git -C /tmp/w/archminimal-greeter -c user.name=t -c user.email=t@t commit -qm status
@@ -65,14 +70,21 @@ su u -c 'cd /opt/archminimal && git clone -q /srv/git/archminimal-setup.git && g
 echo "=== repos from the user's setup: moves root's repos, then asks to go on from root's"
 out=$(su u -c "cd /opt/archminimal/archminimal-setup && $E bin/setup --yes repos" 2>&1); echo "$out" | tail -3
 grep -q 'go on from root' <<<"$out" || bad "no hand-over message"
+grep -q 'restart your shell' <<<"$out" || bad "no restart hint after moving zsh"
 [ -f /home/u/projects/archminimal-hypr/local.txt ] || bad "hypr's local change not kept in the working copy"
 [ -d /home/u/projects/archminimal-setup/.git ] || bad "setup not moved"
 for r in $ROOT_REPOS; do
   [ -n "$(find /opt/archminimal/$r -maxdepth 0 -user root)" ] && [ -z "$(find /opt/archminimal/$r ! -user root -print -quit)" ] || bad "$r not root-owned"
   [ -z "$(find /opt/archminimal/$r -perm /022 ! -type l -print -quit)" ] || bad "$r writable by group/others"
 done
-for r in zsh tmux nvim; do [ "$(stat -c %U /opt/archminimal/$r)" = u ] || bad "$r is not u's"; done
-[ -f /opt/archminimal/zsh/local.txt ] || bad "zsh's local change lost (it stays in place)"
+out=$(su u -c "cd /opt/archminimal/archminimal-setup && $E bin/setup --yes repos" 2>&1) || { echo "$out"; bad "repos from root's setup failed"; }
+for r in zsh tmux nvim; do
+  [ -d /home/u/.local/src/$r/.git ] && [ "$(stat -c %U /home/u/.local/src/$r)" = u ] || bad "$r is not u's, in ~/.local/src"
+  [ ! -e /opt/archminimal/$r ] || bad "$r still in /opt/archminimal"
+done
+[ -f /home/u/.local/src/zsh/local.txt ] || bad "zsh's local change lost in the move"
+[ "$(stat -c %a /home/u/.local/src)" = 700 ] || bad "~/.local/src is $(stat -c %a /home/u/.local/src)"
+[ -e /tmp/linked-zsh ] || bad "zsh not relinked after the move"
 [ "$(stat -c '%U:%G %a' /opt/archminimal)" = "root:u 750" ] || bad "folder is $(stat -c '%U:%G %a' /opt/archminimal)"
 [ "$(stat -c %U /opt/archminimal/plugins)" = u ] || bad "plugins not u's"
 su u -c 'git -C /opt/archminimal/archminimal-hypr status --short' >/dev/null 2>&1 || bad "user's git refuses root's checkout"
@@ -116,6 +128,14 @@ echo "=== a root-owned checkout someone else can change is refused"
 chmod g+w /opt/archminimal/archminimal-browser/.git/config
 out=$(su u -c "cd /opt/archminimal/archminimal-setup && $E bin/setup --yes repos" 2>&1)
 if grep -q 'someone else could change part of it' <<<"$out"; then echo "ok: refused"; else echo "$out"; bad "a group-writable .git/config passed"; fi
+
+echo "=== a tool in both places is refused, nothing changed"
+chmod g-w /opt/archminimal/archminimal-browser/.git/config
+cp -a /home/u/.local/src/nvim /opt/archminimal/nvim
+out=$(su u -c "cd /opt/archminimal/archminimal-setup && $E bin/setup --yes repos" 2>&1)
+if grep -q 'nvim is in both' <<<"$out" && [ -d /opt/archminimal/nvim ] && [ -d /home/u/.local/src/nvim/.git ]; then echo "ok: refused"
+else echo "$out"; bad "nvim in both places was not refused"; fi
+rm -rf /opt/archminimal/nvim
 
 [ -z "$(find /srv/git ! -user root -print -quit)" ] || bad "the mirror's objects changed owner (hard links)"
 if [ $fail = 0 ]; then echo "setup test: ok"; else echo "setup test: FAIL"; exit 1; fi

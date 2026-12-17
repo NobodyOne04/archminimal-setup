@@ -86,7 +86,9 @@ to `/opt/archminimal/plugins` (ADR-0010); pull the repos first (`make update`) s
 
 `archminimal-setup`, `-hypr`, `-greeter`, `-browser` and `-security` in `/opt/archminimal` are root's (ADR-0013):
 setup runs `sudo make` in them, so nothing running as you may be able to change them. `zsh`, `tmux` and `nvim`
-stay yours: edit them in place as before. For root's repos, edit your own clone, on any machine:
+are yours, in `~/.local/src` (ADR-0014; `USER_SRC=...` to change): edit them in place as before. On a machine
+from before, `make repos` copies them there (local changes included), relinks them and removes the old ones from
+`/opt/archminimal`; restart the shell after. For root's repos, edit your own clone, on any machine:
 
 - `git clone git@github.com:NobodyOne04/<repo>.git ~/projects/<repo>`, edit, commit, push, PR, merge; then
   `make update` brings it to `/opt/archminimal`.
@@ -109,11 +111,12 @@ stay yours: edit them in place as before. For root's repos, edit your own clone,
 - Plugins (zinit, tpm, lazy.nvim, mason, treesitter parsers) live in `/opt/archminimal/plugins` too, so wiping
   home costs no download.
 - Repos live in `/opt/archminimal` (`PROJECTS=...` to change), outside home: everything in home is a link into it
-  or a rebuildable cache, so home can be wiped and `make all` puts it back. An existing clone is found by its `origin` URL, so a repo
+  or a rebuildable cache, so home can be wiped and `make all` puts it back. On Linux `zsh`, `tmux` and `nvim` are
+  the exception, in `~/.local/src` (ADR-0014): wiping home deletes them, so push before. An existing clone is found by its `origin` URL, so a repo
   cloned under another folder name is reused, never cloned twice.
 - Every component installs through its own `Makefile`, so each repo also works on its own.
 - Nothing is overwritten: the component installers move existing configs to `*.bak-<date>` and can restore them
-  (`make -C /opt/archminimal/zsh unlink`, `make -C /opt/archminimal/nvim unlink`, `make -C /opt/archminimal/archminimal-hypr uninstall`,
+  (`make -C /opt/archminimal/zsh unlink`, `make -C /opt/archminimal/nvim unlink` (on Linux `~/.local/src/…`), `make -C /opt/archminimal/archminimal-hypr uninstall`,
   `sudo make -C /opt/archminimal/archminimal-greeter revert`).
 - Credentials never go into these repos. The zsh installer moves any keys found in an old `~/.zshrc` into
   `~/.config/zsh/secrets.zsh` (mode 600); add new ones with `secret-add NAME`.

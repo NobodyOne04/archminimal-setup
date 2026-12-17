@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed
+- On Linux zsh, tmux and nvim live in `~/.local/src` (ADR-0014): `make repos` copies them there with local changes, relinks them and removes the old ones from `/opt/archminimal`
+
 ### Fixed
 - `PROJECTS` must be a plain path below a top folder: `/opt/`, `//opt` or `/opt/..` no longer pass as one (ADR-0013)
 

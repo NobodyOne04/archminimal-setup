@@ -10,7 +10,8 @@
 #             Linux: ssh-agent, so a key's passphrase is asked once per login (ADR-0009)
 #   packages  macOS: install everything in the Brewfile (brew bundle)
 #   repos     create $PROJECTS (/opt/archminimal) if needed, clone missing repos, fast-forward the rest;
-#             on Linux root owns and fetches them, yours move to ~/projects (ADR-0013)
+#             on Linux root owns and fetches them, yours move to ~/projects (ADR-0013), and
+#             zsh, tmux, nvim live in $USER_SRC (~/.local/src, ADR-0014)
 #   zsh       shell (zsh repo: deps, link, login shell)
 #   tmux      tmux (tmux repo: deps, link ~/.config/tmux, plugins)
 #   python    Python + uv (projects, venvs, CLI tools, other Python versions)
@@ -40,6 +41,10 @@ set -euo pipefail
 
 # The repos live outside home, so home can be wiped and relinked (ADR-0007).
 PROJECTS=${PROJECTS:-/opt/archminimal}
+# Linux: the tool repos (zsh, tmux, nvim) are the user's, in home (ADR-0014)
+USER_SRC=${USER_SRC:-$HOME/.local/src}
+TOOL_REPOS=(zsh tmux nvim)
+is_tool_repo() { [[ " ${TOOL_REPOS[*]} " == *" $1 "* ]]; }
 GIT_BASE=${GIT_BASE:-git@github.com:NobodyOne04}
 REPOS=(zsh tmux nvim archminimal-hypr archminimal-greeter archminimal-browser archminimal-security)
 
@@ -201,12 +206,19 @@ is_ours() {
   [[ $url == "$base/$name" || ( -n $old && $url == "$base/$old" ) ]]
 }
 
-repo_dir() {
-  local name=$1 d
-  for d in "$PROJECTS"/*/; do
-    if is_ours "$d" "$name"; then echo "${d%/}"; return; fi
+# a clone of the repo in one folder, found by origin
+find_clone() {
+  local d
+  for d in "$1"/*/; do
+    if is_ours "$d" "$2"; then echo "${d%/}"; return 0; fi
   done
-  echo "$PROJECTS/$name"
+  return 1
+}
+
+repo_dir() {
+  local name=$1 base=$PROJECTS
+  if (( ROOT_OWNED )) && is_tool_repo "$name"; then base=$USER_SRC; fi
+  find_clone "$base" "$name" || echo "$base/$name"
 }
 
 # The fallback path of repo_dir can hold a checkout of another repo: never
@@ -418,15 +430,17 @@ cmd_repos() {
 # Linux (ADR-0013). Root owns the repos whose code root runs, and only root changes them: a
 # checkout of one the user owns moves to ~/projects as the user's working copy (local changes
 # kept) and root's fresh clone takes its place, so the links in home stay valid. zsh, tmux and
-# nvim stay the user's (nothing in them runs as root), cloned by root once and handed over.
+# nvim are the user's (nothing in them runs as root), in $USER_SRC (ADR-0014): one still in
+# $PROJECTS from before is copied there, checked, and removed from $PROJECTS (root's), then relinked.
 root_repos() {
-  local r d moves=() all=("${REPOS[@]}" archminimal-setup) self_moves=0
-  local -A at
+  local r d moves=() tool_moves=() all=("${REPOS[@]}" archminimal-setup) self_moves=0
+  local -A at prev
   # plain: no empty, "." or ".." part and no trailing slash, so it can't name /opt or / in disguise
   [[ $PROJECTS =~ ^(/[^/]+){2,}$ && ! $PROJECTS =~ /\.\.?(/|$) ]] ||
     die "PROJECTS must be a plain absolute path below a top folder (like /opt/archminimal): $PROJECTS"
   setup_lock
   [[ ! -L $PROJECTS ]] || die "$PROJECTS is a link: set PROJECTS to the real folder; nothing changed"
+  [[ $USER_SRC == /* && $USER_SRC != "$PROJECTS"* ]] || die "USER_SRC must be an absolute path outside $PROJECTS: $USER_SRC"
   # Every folder above $PROJECTS must be root's alone too, or root's checkouts can be swapped.
   if (( ! DRY_RUN )) && ! root_tree_ok "$(dirname -- "$PROJECTS")" shallow; then
     die "a folder above $PROJECTS can be changed by a user: root's checkouts need a path only root controls, like /opt/archminimal (ADR-0013); nothing changed"
@@ -441,6 +455,14 @@ root_repos() {
     [[ -f $d/.git ]] && die "${d/#$HOME/\~} is a git worktree: move it with 'git worktree move' first; nothing changed"
     if [[ -d $d/.git ]] && (( $(git -C "$d" worktree list --porcelain | grep -c '^worktree ') > 1 )); then
       die "${d/#$HOME/\~} has linked worktrees: 'git worktree remove' them first; nothing changed"
+    fi
+    if is_tool_repo "$r" && prev[$r]=$(find_clone "$PROJECTS" "$r"); then
+      [[ ! -e $d && ! -L $d ]] || die "$r is in both ${prev[$r]/#$HOME/\~} and ${d/#$HOME/\~}: move one away; nothing changed"
+      [[ -f ${prev[$r]}/.git ]] && die "${prev[$r]} is a git worktree: move it with 'git worktree move' first; nothing changed"
+      if (( $(git -C "${prev[$r]}" worktree list --porcelain | grep -c '^worktree ') > 1 )); then
+        die "${prev[$r]} has linked worktrees: 'git worktree remove' them first; nothing changed"
+      fi
+      tool_moves+=("$r")
     fi
     is_root_repo "$r" && [[ -e $d ]] || continue
     if ! owned_by_root "$d"; then
@@ -459,7 +481,7 @@ root_repos() {
     for e in "$PROJECTS"/* "$PROJECTS"/.[!.]*; do
       [[ -e $e ]] || continue; name=${e##*/} known=0
       [[ $name == plugins ]] && known=1
-      for r in "${all[@]}"; do [[ ${at[$r]##*/} == "$name" && -d $e/.git ]] && known=1; done
+      for r in "${all[@]}"; do [[ ( ${at[$r]##*/} == "$name" || ${prev[$r]:-}/ == "$e/" ) && -d $e/.git ]] && known=1; done
       (( known )) || die "$PROJECTS also holds $name: root takes over only a folder of these repos (ADR-0013); move it away, or set PROJECTS; nothing changed"
     done
   fi
@@ -513,12 +535,12 @@ root_repos() {
   # root's part first; the user's repos only after sudo is dropped (their git hooks are the user's)
   for r in "${all[@]}"; do
     d=${at[$r]}
-    if [[ ! -d $d/.git ]]; then
-      # no hard links: a local mirror's objects must not change owner below
-      if is_root_repo "$r"; then root_clone "$(repo_url "$r")" "$d" || die "$r: clone failed"
-      else rgit clone --quiet --no-hardlinks "$(repo_url "$r")" "$d" && run sudo chown -R "$USER:$(id -gn)" "$d" || die "$r: clone failed"; fi
+    if is_tool_repo "$r"; then
+      continue   # the user's, below
+    elif [[ ! -d $d/.git ]]; then
+      root_clone "$(repo_url "$r")" "$d" || die "$r: clone failed"
       ok "$r cloned"
-    elif is_root_repo "$r"; then
+    else
       # checked again now that the folder is root's: before, a user could swap it
       (( DRY_RUN )) || root_tree_ok "$d" || die "${d/#$HOME/\~} changed since setup checked it: someone else could change part of it; sudo mv it away, then 'setup repos' again"
       [[ $(git -C "$d" remote get-url origin) == "$(repo_url "$r")" ]] ||
@@ -536,11 +558,39 @@ root_repos() {
   done
   if [[ -n $HOSTS_COPY ]]; then run sudo rm -f -- "$HOSTS_COPY"; HOSTS_COPY=; fi
   [[ -n $STAGE ]] || trap - EXIT
+  # The tools from $PROJECTS: the user copies them (root never writes in home), then root removes
+  # the old ones from its folder once the copy is the same.
+  if (( ${#tool_moves[@]} )); then
+    info "zsh, tmux and nvim now live in ${USER_SRC/#$HOME/\~} (ADR-0014); local changes kept:"
+    for r in "${tool_moves[@]}"; do info "  ${prev[$r]} → ${at[$r]/#$HOME/\~}"; done
+    confirm "move them?" || die "nothing moved"
+    run mkdir -p -m 0700 "$USER_SRC" || die "could not make $USER_SRC"
+    for r in "${tool_moves[@]}"; do
+      d=${at[$r]}
+      run cp -a -- "${prev[$r]}" "$d" || { run rm -rf -- "$d"; die "$r: copy failed; nothing moved"; }
+      if (( ! DRY_RUN )) && ! diff -rq --no-dereference -- "${prev[$r]}" "$d" >/dev/null; then
+        run rm -rf -- "$d"; die "$r: the copy differs from ${prev[$r]}; nothing moved"
+      fi
+      run sudo rm -rf -- "${prev[$r]}" || die "$r: copied to ${d/#$HOME/\~}, but ${prev[$r]} could not be removed"
+      ok "$r: now ${d/#$HOME/\~}"
+    done
+  fi
   drop_sudo
   for r in "${all[@]}"; do
     d=${at[$r]}
-    is_root_repo "$r" || [[ ! -d $d/.git ]] || user_pull "$r" "$d"
+    if is_tool_repo "$r" && [[ ! -d $d/.git ]]; then
+      run mkdir -p -m 0700 "$USER_SRC" || die "could not make $USER_SRC"
+      run git clone --quiet "$(repo_url "$r")" "$d" || die "$r: clone failed"
+      ok "$r cloned"
+    elif ! is_root_repo "$r" && [[ -d $d/.git ]]; then
+      user_pull "$r" "$d"
+    fi
   done
+  # links into the old place point at the new one (each tool's own link step, ADR-0002)
+  for r in "${tool_moves[@]}"; do
+    run make -C "${at[$r]}" link || die "$r: relinking failed: run 'make -C ${at[$r]/#$HOME/\~} link'"
+  done
+  (( ! ${#tool_moves[@]} )) || info "restart your shell: the running zsh and tmux loaded from the old place"
   if (( self_moves )); then
     step "setup moved"
     info "this run's setup is your working copy now; go on from root's: make -C ${at[archminimal-setup]} <step>"
@@ -549,7 +599,7 @@ root_repos() {
 }
 
 # Linux: $PROJECTS is root's, readable by the user's group (the links in home point into it),
-# closed to everyone else; the plugins folder and zsh, tmux, nvim in it stay the user's.
+# closed to everyone else; the plugins folder in it stays the user's (zsh, tmux, nvim: $USER_SRC).
 root_folder() {
   local g; g=$(id -gn)
   if [[ ! -d $PROJECTS ]]; then run sudo install -d -m 0750 -o root -g "$g" "$PROJECTS"
