@@ -422,7 +422,9 @@ cmd_repos() {
 root_repos() {
   local r d moves=() all=("${REPOS[@]}" archminimal-setup) self_moves=0
   local -A at
-  [[ $PROJECTS == /*/* ]] || die "PROJECTS must be an absolute path below a top folder (like /opt/archminimal): $PROJECTS"
+  # plain: no empty, "." or ".." part and no trailing slash, so it can't name /opt or / in disguise
+  [[ $PROJECTS =~ ^(/[^/]+){2,}$ && ! $PROJECTS =~ /\.\.?(/|$) ]] ||
+    die "PROJECTS must be a plain absolute path below a top folder (like /opt/archminimal): $PROJECTS"
   setup_lock
   [[ ! -L $PROJECTS ]] || die "$PROJECTS is a link: set PROJECTS to the real folder; nothing changed"
   # Every folder above $PROJECTS must be root's alone too, or root's checkouts can be swapped.

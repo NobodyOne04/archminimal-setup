@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Fixed
+- `PROJECTS` must be a plain path below a top folder: `/opt/`, `//opt` or `/opt/..` no longer pass as one (ADR-0013)
+
 ### Added
 - Root runs code only from root-owned checkouts (ADR-0013): on Linux root owns and fetches setup, hypr, greeter, browser and security in `/opt/archminimal` with GitHub's host keys pinned, your checkouts of them become working copies in `~/projects` (zsh, tmux, nvim stay yours), `make try` installs a pushed branch, no sudo left open for plugin code
 
