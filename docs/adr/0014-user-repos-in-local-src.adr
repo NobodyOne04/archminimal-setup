@@ -1,0 +1,64 @@
+# 0014. On Linux, the tool repos live in ~/.local/src
+
+- Status: Accepted (approved by the owner, 2026-12-17)
+- Date: 2026-12-17
+- Supersedes: on Linux, where [0007](0007-repos-live-in-opt-archminimal.adr) puts `zsh`, `tmux` and
+  `nvim`
+
+On Linux, the tool repos the user owns and edits, `zsh`, `tmux` and `nvim`, sit in one hidden folder
+in home, `~/.local/src`, instead of `/opt/archminimal`. The core parts (root's repos) and their
+working copies stay where [0013](0013-root-runs-only-root-owned-checkouts.adr) puts them. macOS is
+unchanged.
+
+## Technical details
+- **Problem**: on Arch, `zsh`, `tmux` and `nvim` sit in `/opt/archminimal` next to root's repos
+  ([0007](0007-repos-live-in-opt-archminimal.adr)), though nothing in them runs as root. The owner
+  wants the tools in home, in a native Linux place.
+- **Folder**: `~/.local/src` (`USER_SRC=...` to change), mode `0700`, next to `~/.local/bin` and
+  `~/.local/share`, which setup already uses. Not an XDG variable; the common Linux place for sources
+  you build or edit yourself.
+- **What goes where on Linux**:
+  - `~/.local/src`: `zsh`, `tmux`, `nvim` only, edited in place as now.
+  - `/opt/archminimal`: root's five checkouts (setup, hypr, greeter, browser, security; unchanged,
+    0013) and `plugins/` ([0010](0010-plugins-live-in-opt-archminimal.adr), unchanged), so a wiped
+    home costs no 440 MB download.
+  - Working copies of the core parts stay in `~/projects` (0013, unchanged); they never go in
+    `~/.local/src`.
+- **`bin/setup`**:
+  - `repo_dir`: on Linux, `zsh`, `tmux` and `nvim` are looked up in `$USER_SRC` (by origin, 0003),
+    root's repos in `$PROJECTS`. macOS keeps `$PROJECTS` for all.
+  - `setup repos` clones a missing tool repo into `$USER_SRC` as the user, no sudo; root clones none
+    of them any more.
+  - `require_repo`, `status`, `update` and `check` follow `repo_dir`, so they need no other change.
+  - The check that `/opt/archminimal` holds only known repos and `plugins` no longer counts the
+    three tools as known there once they've moved.
+- **Moving an existing machine** (`setup repos`, once; asks first, shows each move): `zsh`, `tmux` and
+  `nvim` in `/opt/archminimal` move to `~/.local/src` (local changes and stashes travel), then
+  their link steps run again (`make link` in each), so `~/.zshrc`, `~/.config/{tmux,nvim}` and
+  `~/.local/bin/tms` point at the new place.
+  - The move needs sudo once: `/opt/archminimal` is root's (0013), so a user can't take folders out
+    of it. Root never writes in home: the user copies each repo (`cp -a`), setup checks the copy is
+    the same (`diff -r`), and only then root removes the old one from its folder.
+  - A target that exists already stops the move with nothing changed. A worktree or linked worktrees
+    stop it too, as in 0013.
+  - Restart the shell after: the running zsh and tmux loaded from the old path.
+- **Other repos** (one PR each, after this one):
+  - `tmux`: `tms` searches `~/.local/src` as well as `~/projects` and `/opt/archminimal`.
+  - `zsh` and `nvim`: nothing; their plugin path comes from `/opt/archminimal/plugins`, which stays.
+  - the `dotfiles` skill map in the `claude` repo.
+- **Consequences**:
+  - **Positive:** the tools you edit are in home, in one place; `/opt/archminimal` holds only what
+    root runs and the plugins; no sudo for anything about the tools after the move.
+  - **Negative:** this undoes 0007's "wipe home and lose nothing" for `zsh`, `tmux` and `nvim`:
+    wiping home now deletes them, with any unpushed commits, until `setup repos` clones them again
+    (the plugins survive). Push before wiping. The links break until then, so the shell starts
+    without its config.
+
+## Technologies and alternatives
+- Involved: bash (`bin/setup`), git, each tool repo's `make link`.
+- Alternatives:
+  - `~/.src` or `~/src`: no convention behind the first; the second is visible in home.
+  - working copies of the core parts in `~/.local/src` too: rejected by the owner; that folder holds
+    tools only.
+  - plugins into `~/.local/src` too: they aren't sources you edit, and a wiped home would mean
+    downloading them again.

@@ -3,7 +3,7 @@
 Formerly `linux_setup` (renamed on GitHub; old URLs redirect).
 
 One command to set up the archminimal environment: clones the component repos (`zsh`, `tmux`, `nvim`,
-`archminimal-hypr`, `archminimal-greeter`, `archminimal-browser`, `archminimal-security`) into `/opt/archminimal` (ADR-0007: outside home; on Linux root owns and fetches them, ADR-0013) and runs each one's own installer in order. Arch for
+`archminimal-hypr`, `archminimal-greeter`, `archminimal-browser`, `archminimal-security`) into `/opt/archminimal` (ADR-0007: outside home; on Linux root owns and fetches them, ADR-0013; on Linux zsh, tmux, nvim go to `~/.local/src`, ADR-0014) and runs each one's own installer in order. Arch for
 everything, macOS for the shell and editor parts. What each step does: `README.md`.
 
 ## Commands
@@ -13,7 +13,8 @@ everything, macOS for the shell and editor parts. What each step does: `README.m
 - `make check` runs every cloned repo's own check/lint. `bash -n bin/setup` for syntax.
 
 ## Layout
-- `bin/setup`: all logic. `REPOS=(…)` is the repo list; `repo_dir` finds a clone anywhere in `$PROJECTS` by
+- `bin/setup`: all logic. `REPOS=(…)` is the repo list; `repo_dir` finds a clone anywhere in `$PROJECTS` (on Linux
+  `$USER_SRC` for `TOOL_REPOS`) by
   its origin URL (or a pre-rename name from `old_name`, which `setup repos` then re-points); `refuse_foreign` stops on another repo's checkout at the fallback
   `$PROJECTS/<name>`; one `cmd_<step>` function per step.
 - `Makefile`: thin wrappers with help text. `Brewfile`: macOS packages.
@@ -31,7 +32,8 @@ everything, macOS for the shell and editor parts. What each step does: `README.m
   `sddm-login` → `archminimal-greeter`) must not: its history is unrelated, so pulling would fail.
 - Linux (ADR-0013): `ROOT_REPOS` (setup, hypr, greeter, browser, security) are root's: git that writes in
   them runs as root through `rgit` (never the user's `git`), and steps that use one need it and setup itself
-  root's alone (`root_tree_ok` in `require_repo`). zsh, tmux, nvim stay the user's (`user_pull`). `drop_sudo`
+  root's alone (`root_tree_ok` in `require_repo`). zsh, tmux, nvim are the user's, in `$USER_SRC` (`user_pull`;
+  ADR-0014): root never writes there, it only removes old copies from its own `$PROJECTS`. `drop_sudo`
   before any step that runs the user's own code (plugins, installers). Read-only git as the user is fine
   (`safe.directory`). Test changes to this with `make test-container`.
 - Public repo: no machine names, keys or personal paths beyond `/opt/archminimal`.
