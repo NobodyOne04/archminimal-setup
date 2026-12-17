@@ -19,3 +19,4 @@ Decisions behind this repo. Format and statuses: [0001](0001-record-decisions-as
 | [0013](0013-root-runs-only-root-owned-checkouts.adr) | Root runs code only from root-owned checkouts | Accepted |
 | [0015](0015-agent-repos-in-dot-agents.adr) | The AI agent repos live in ~/.agents, cloned and installed by setup | Accepted |
 | [0014](0014-user-repos-in-local-src.adr) | On Linux, the tool repos live in ~/.local/src | Accepted |
+| [0016](0016-ai-memory-on-arch.adr) | On Arch, setup installs ai-memory and wires Claude Code, Codex and agy to it | Accepted |
