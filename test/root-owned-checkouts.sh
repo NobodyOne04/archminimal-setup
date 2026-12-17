@@ -48,6 +48,12 @@ out=$(su u -c "cd /opt/mine/archminimal-setup && GIT_BASE=/srv/git PROJECTS=/opt
 if grep -q 'below a top folder' <<<"$out" && [ "$(stat -c %U /opt)" = root ] && [ "$(stat -c %a /opt)" = 755 ]; then echo "ok: refused"
 else echo "$out"; bad "/opt was accepted"; fi
 
+for p in /opt/ //opt /opt/.. /opt/archminimal/.; do
+  out=$(su u -c "cd /opt/mine/archminimal-setup && GIT_BASE=/srv/git PROJECTS='$p' bin/setup --yes repos" 2>&1)
+  grep -q 'plain absolute path' <<<"$out" || { echo "$out"; bad "PROJECTS=$p was accepted"; }
+done
+[ "$(stat -c '%U %a' /opt)" = "root 755" ] && echo "ok: /opt in disguise refused" || bad "/opt changed"
+
 echo "=== a PROJECTS below a folder the user owns is refused"
 out=$(su u -c "cd /opt/mine/archminimal-setup && GIT_BASE=/srv/git PROJECTS=/home/u/am bin/setup --yes repos" 2>&1)
 if grep -q 'a folder above /home/u/am can be changed by a user' <<<"$out"; then echo "ok: refused"; else echo "$out"; bad "PROJECTS under home was accepted"; fi
