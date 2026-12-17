@@ -18,12 +18,13 @@
 #   go        Go toolchain (GOPATH ~/go; ~/go/bin is on PATH via the zsh repo)
 #   nvim      editor (nvim repo: tools, link, plugins, language servers)
 #   claude    Claude Code CLI (official installer; it updates itself)
+#   agents    clone claude, codex, zero-g into ~/.agents and install each (moves them from ~/projects)
 #   desktop   Hyprland desktop: bar, launcher, lock, kitty (Arch only)
 #   greeter   login screen: greetd + Quickshell greeter; replaces the active
 #             display manager, e.g. SDDM (Arch only)
 #   browser   hardened Firefox: locked policies, strict sandbox (Arch only, asks)
 #   security  hardening baseline: firewall, encrypted DNS, kernel, locked root, audit (Arch only, asks)
-#   all       doctor snapshot base git [packages] repos zsh tmux python go nvim claude desktop
+#   all       doctor snapshot base git [packages] repos zsh tmux python go nvim claude agents desktop
 #             browser greeter remove-sddm security  (snapshot only on a btrfs root; browser and
 #             security ask first)
 #   status    branch / changes / links for every repo, tool versions
@@ -256,6 +257,82 @@ tool_version() {
     go) "$bin" version 2>/dev/null | awk '{print $3}' ;;
     *)  "$bin" --version 2>/dev/null | head -n 1 ;;
   esac
+}
+
+# ---------- agent repos (ADR-0015) ----------
+# claude, codex and zero-g live together in ~/.agents on every machine, the user's; each installs
+# through its own repo. ~/.agents/skills is agy's and ai-memory's: never touched.
+AGENTS_DIR=${AGENTS_DIR:-$HOME/.agents}
+AGENT_REPOS=(claude codex zero-g)
+
+# a clone of the agent repo in one folder, by origin; else nothing
+agent_in() {
+  local d
+  for d in "$1"/*/; do
+    if is_ours "$d" "$2"; then echo "${d%/}"; return 0; fi
+  done
+  return 1
+}
+agent_dir() { agent_in "$AGENTS_DIR" "$1" || echo "$AGENTS_DIR/$1"; }
+
+cmd_agents() {
+  step "agent repos: ${AGENT_REPOS[*]} in ${AGENTS_DIR/#$HOME/\~} (ADR-0015)"
+  drop_sudo
+  [[ $AGENTS_DIR == /* ]] || die "AGENTS_DIR must be an absolute path: $AGENTS_DIR"
+  local r d prev moves=() old_market=
+  local -A at from
+  for r in "${AGENT_REPOS[@]}"; do
+    d=$(agent_dir "$r"); at[$r]=$d
+    [[ ${d##*/} != skills ]] || die "$d: ~/.agents/skills is agy's and ai-memory's, never a repo"
+    refuse_foreign "$d" "$r"
+    # one from before, in ~/projects: moved, local changes and stashes with it
+    if prev=$(agent_in "$HOME/projects" "$r"); then
+      [[ ! -e $d && ! -L $d ]] || die "$r is in both ${prev/#$HOME/\~} and ${d/#$HOME/\~}: move one away; nothing changed"
+      [[ -f $prev/.git ]] && die "${prev/#$HOME/\~} is a git worktree: move it with 'git worktree move' first; nothing changed"
+      if (( $(git -C "$prev" worktree list --porcelain | grep -c '^worktree ') > 1 )); then
+        die "${prev/#$HOME/\~} has linked worktrees: 'git worktree remove' them first; nothing changed"
+      fi
+      from[$r]=$prev; moves+=("$r")
+    fi
+  done
+  if (( ${#moves[@]} )); then
+    info "the agent repos live in ${AGENTS_DIR/#$HOME/\~} now (local changes kept):"
+    for r in "${moves[@]}"; do info "  ${from[$r]/#$HOME/\~} → ${at[$r]/#$HOME/\~}"; done
+    confirm "move them?" || die "nothing moved"
+    run mkdir -p "$AGENTS_DIR" || die "could not make $AGENTS_DIR"
+    for r in "${moves[@]}"; do
+      run mv -- "${from[$r]}" "${at[$r]}" || die "$r: move failed (${from[$r]/#$HOME/\~})"
+      ok "$r: now ${at[$r]/#$HOME/\~}"
+    done
+    [[ -n ${from[claude]:-} ]] && old_market=${from[claude]}
+  fi
+  for r in "${AGENT_REPOS[@]}"; do
+    d=${at[$r]}
+    [[ -n ${from[$r]:-} ]] && (( DRY_RUN )) && continue   # moved, in a real run
+    if [[ -d $d/.git ]]; then
+      [[ $(git -C "$d" remote get-url origin) == "$(repo_url "$r")" ]] ||
+        { run git -C "$d" remote set-url origin "$(repo_url "$r")" && ok "$r: origin now $(repo_url "$r") (renamed)"; }
+      user_pull "$r" "$d"
+    else
+      run mkdir -p "$AGENTS_DIR" || die "could not make $AGENTS_DIR"
+      run git clone --quiet "$(repo_url "$r")" "$d" || die "$r: clone failed"
+      ok "$r cloned"
+    fi
+  done
+  # each through its own repo (ADR-0002)
+  if tool_version claude >/dev/null; then
+    # the marketplace is a folder source: one at the old place is dropped, make plugins adds this one
+    if [[ -n $old_market ]] && claude plugin marketplace list 2>/dev/null | grep -qF "$old_market"; then
+      run claude plugin marketplace remove nobodyone || die "claude: could not drop the marketplace at ${old_market/#$HOME/\~}"
+    fi
+    run make -C "${at[claude]}" plugins || die "claude: 'make plugins' failed"
+  else
+    warn "claude: Claude Code isn't installed: run 'setup claude', then 'setup agents'"
+  fi
+  run make -C "${at[codex]}" install || die "codex: 'make install' failed"
+  if command -v agy >/dev/null; then run make -C "${at[zero-g]}" install || die "zero-g: 'make install' failed"
+  else info "zero-g: agy isn't installed, so not installed into it (later: setup agents)"; fi
+  (( ! ${#moves[@]} )) || info "restart Claude Code, Codex and agy: a running one still has the old paths"
 }
 
 # ---------- commands ----------
@@ -1047,6 +1124,7 @@ cmd_all() {
   cmd_go          # before nvim: its language servers (gopls, python tools) build with these
   cmd_nvim
   cmd_claude
+  cmd_agents
   if (( IS_ARCH )); then
     cmd_desktop
     # after desktop: Firefox and Hyprland (whose security-context the sandbox needs) are in place
@@ -1109,6 +1187,16 @@ cmd_status() {
         fi ;;
     esac
   done
+  for r in "${AGENT_REPOS[@]}"; do
+    d=$(agent_dir "$r")
+    step "$r"
+    if [[ ! -e $d/.git ]]; then info "not cloned ('setup agents')"; continue; fi
+    if ! is_ours "$d" "$r"; then warn "${d/#$HOME/\~} is another repo: not looked at"; continue; fi
+    (( DRY_RUN )) || git -C "$d" fetch --quiet 2>/dev/null || true
+    info "$(git -C "$d" status -sb | head -1)   ${d/#$HOME/\~}"
+    changes=$(git -C "$d" status --porcelain | wc -l | tr -d ' ')
+    (( changes == 0 )) || warn "$changes uncommitted change(s)"
+  done
   step "tools"
   local t v
   for t in python3 uv go claude; do
@@ -1132,9 +1220,20 @@ cmd_update() {
   if [[ -n $bbefore && $(git -C "$brw" rev-parse -q --verify HEAD 2>/dev/null) != "$bbefore" ]]; then
     warn "browser changed: run 'setup browser'"
   fi
-  step "plugins"
+  step "agent repos"
   drop_sudo
-  local d
+  local d r zbefore
+  d=$(agent_dir zero-g); zbefore=$(git -C "$d" rev-parse -q --verify HEAD 2>/dev/null || true)
+  for r in "${AGENT_REPOS[@]}"; do
+    d=$(agent_dir "$r")
+    if is_ours "$d" "$r"; then user_pull "$r" "$d"; else info "$r: not cloned ('setup agents')"; fi
+  done
+  # agy copies the plugin, so a pull reaches it only through its install
+  d=$(agent_dir zero-g)
+  if [[ -n $zbefore && $(git -C "$d" rev-parse -q --verify HEAD 2>/dev/null) != "$zbefore" ]]; then
+    warn "zero-g changed: run 'setup agents' (agy copies it)"
+  fi
+  step "plugins"
   d=$(repo_dir nvim); is_ours "$d" nvim && run make -C "$d" sync
   d=$(repo_dir zsh);  is_ours "$d" zsh && run make -C "$d" update
   d=$(repo_dir tmux); is_ours "$d" tmux && run make -C "$d" update
@@ -1167,6 +1266,14 @@ cmd_check() {
     if [[ $r == archminimal-security ]] && ! (( IS_ARCH )); then info "Arch only: skipped"; continue; fi
     case $r in archminimal-*) target=lint ;; *) target=check ;; esac
     run make -s -C "$d" "$target" || fail=1
+  done
+  for r in "${AGENT_REPOS[@]}"; do
+    step "$r"
+    d=$(agent_dir "$r")
+    if ! is_ours "$d" "$r"; then warn "not cloned, or ${d/#$HOME/\~} is another repo: run 'setup agents'"; fail=1; continue; fi
+    if [[ $r == zero-g ]] && ! command -v agy >/dev/null; then info "needs agy: skipped"; continue; fi
+    if [[ $r == claude ]] && ! tool_version claude >/dev/null; then info "needs Claude Code: skipped"; continue; fi
+    run make -s -C "$d" check || fail=1
   done
   (( fail == 0 )) || die "some checks failed"
 }
@@ -1233,7 +1340,7 @@ while [[ $# -gt 0 ]]; do
 done
 cmd=${1:-}; [[ -n $cmd ]] || { usage; exit 2; }
 case $cmd in
-  doctor|base|git|repos|zsh|tmux|python|go|nvim|claude|desktop|greeter|all|status|update|check|migrate) "cmd_$cmd" ;;
+  doctor|base|git|repos|zsh|tmux|python|go|nvim|claude|agents|desktop|greeter|all|status|update|check|migrate) "cmd_$cmd" ;;
   ssh-key) cmd_ssh_key ;;
   try) cmd_try "${2:-}" "${3:-}" ;;
   snapshot) cmd_snapshot "${2:-}" ;;

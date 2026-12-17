@@ -1,0 +1,67 @@
+# 0015. The AI agent repos live in ~/.agents, cloned and installed by setup
+
+- Status: Accepted (approved by the owner, 2026-12-17)
+- Date: 2026-12-17
+
+On every machine (macOS and Linux), the three repos that set up the AI agents, `claude`, `codex` and
+`zero-g`, sit together in `~/.agents/<repo>`, and a new setup step clones and installs them. Today they
+are in `~/projects` on the Mac and nowhere on Arch.
+
+## Technical details
+- **Problem**: the agent setups are spread over `~/projects` with everything else, setup doesn't
+  install them, and on Arch they have to be cloned and installed by hand. The owner wants all agent
+  repos in one place.
+- **Which repos**: `claude` (the Claude Code plugin marketplace), `codex` (Codex's skills and
+  workflow), `zero-g` (the Antigravity, agy, plugin). Not `roundtable`, `ai-gateway` or
+  `personal-ai`: apps, not agent setup.
+- **Folder**: `~/.agents` (`AGENTS_DIR=...` to change), the owner's choice. It already exists:
+  `~/.agents/skills` is the shared skills folder agy reads and ai-memory installs into. The repos go
+  beside it, `~/.agents/{claude,codex,zero-g}`; `skills` is never touched, and no repo may be named
+  `skills`. Mode stays as it is (`0755` on the Mac today); the repos are public.
+- **New step `setup agents`** (both OSes; in `all` after `claude`, which installs the CLI):
+  1. Clones each missing repo into `~/.agents/<repo>` as the user (by origin, 0003), or fast-forwards
+     it; local changes stop that repo's update, as `user_pull` does now.
+  2. Installs, each through its own repo (0002): `claude`: `make plugins` (adds `~/.agents/claude`
+     as the `nobodyone` marketplace and installs every plugin), `codex`: `make install` (new target,
+     the README's link loop: one link per skill in `$CODEX_HOME/skills`), `zero-g`: `make install`
+     (needs `agy`; skipped with a note if it isn't installed).
+  - `drop_sudo` before it: plugin and installer code runs as the user only.
+  - `status` lists the three; `update` pulls them; `check` runs their `make check`.
+- **Moving the Mac** (once; `setup agents` asks first, shows each move): `~/projects/{claude,codex,zero-g}`
+  move to `~/.agents/` (`mv`: local changes travel), then:
+  - `claude plugin marketplace remove nobodyone`, only when the marketplace list still names the old
+    folder, then `make plugins` from the new place (the marketplace is a folder source, so its path
+    changes);
+  - `codex`: `make install` replaces its own links into `~/projects/codex` (only links into that
+    repo; never anyone else's);
+  - `zero-g`: `make install` again (agy copies, so nothing points at the old place).
+  - Refuses if a target exists, or a repo has worktrees, with nothing changed.
+- **Other repos** (one PR each, before this one is used):
+  - `codex`: a `make install` target; every `~/projects/codex` and `~/projects/claude` in its
+    README, `AGENTS.md` and skills becomes `~/.agents/...`. Codex owns that repo's git flow, so the
+    owner hands this to Codex or allows Claude to open the PR.
+  - `zero-g`: `drift.py`'s default `CLAUDE_REPO`, `CLAUDE.md`, `rules/agy-role.md` and
+    `skills/codex/SKILL.md` (the launcher path) point at `~/.agents/claude`.
+  - `claude`: README and CLAUDE.md paths, the `dotfiles` skill map.
+- **Testing**: `test/agent-repos.sh` (`make test-container`): the move with a local change, a
+  missing repo cloned, the marketplace dropped only once, each install run, `~/.agents/skills`
+  untouched, a repo in both places refused, `status` and `check` listing them; stand-ins for
+  Claude Code and agy.
+- **Outside the repos** (by hand): Codex's `~/.codex/config.toml` lets it write only under
+  `~/projects`, so it can't commit in `~/.agents/codex` until `writable_roots` names it, and
+  `~/.codex/AGENTS.md` names the old paths. Codex's sandbox is the owner's call, not setup's.
+- **Consequences**:
+  - **Positive:** one place for every agent setup on both machines; Arch gets the same agents from
+    one command.
+  - **Negative:** paths written into the three repos change, and a session that still runs from
+    `~/projects/claude` (this one) must be restarted after the move. Wiping home deletes the
+    agent repos, with any unpushed commits, until `setup agents` runs again. `~/.agents` mixes the
+    agents' own folder with checkouts: an agent that starts scanning all of `~/.agents` would read the
+    repos too.
+
+## Technologies and alternatives
+- Involved: bash (`bin/setup`), git, `claude plugin marketplace`, `agy plugin install`, Codex's
+  `$CODEX_HOME/skills`.
+- Alternatives:
+  - `~/.local/src/agents`: nothing else writes there; turned down by the owner for `~/.agents`.
+  - `~/.agents/repos`: keeps the checkouts apart from `skills`; turned down by the owner.

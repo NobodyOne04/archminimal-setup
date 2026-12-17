@@ -20,6 +20,7 @@ Plus the toolchains, installed by `bin/setup` itself:
 | `python` | Python + [uv](https://docs.astral.sh/uv/) (projects, venvs, CLI tools, other Python versions) | pacman | brew |
 | `go` | Go (`GOPATH` is `~/go`; `~/go/bin` is on PATH via the zsh repo) | pacman | brew |
 | `claude` | [Claude Code](https://code.claude.com/docs/en/setup) CLI, official installer, updates itself | ✓ | ✓ |
+| `agents` | the agent repos [`claude`](https://github.com/NobodyOne04/claude), [`codex`](https://github.com/NobodyOne04/codex) and [`zero-g`](https://github.com/NobodyOne04/zero-g) in `~/.agents` (ADR-0015; `AGENTS_DIR=...` to change), each installed: plugins, Codex skills, agy plugin (if agy is installed). Moves them from `~/projects` | ✓ | ✓ |
 
 ## Fresh Arch install
 

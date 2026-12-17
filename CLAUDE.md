@@ -21,6 +21,10 @@ everything, macOS for the shell and editor parts. What each step does: `README.m
 - `etc/github_known_hosts`: GitHub's SSH host keys, pinned for root's git (`rgit`). Refresh from
   `gh api meta -q '.ssh_keys[]'` if GitHub rotates them.
 - `test/root-owned-checkouts.sh`: `make test-container` (Docker): the ADR-0013 move, `try`, back to main.
+  `test/agent-repos.sh`: the same target, ADR-0015's `setup agents` with stand-ins for Claude Code and agy.
+- `AGENT_REPOS` (`claude`, `codex`, `zero-g`) live in `$AGENTS_DIR` (`~/.agents`, both OSes; ADR-0015), apart
+  from `REPOS`: `agent_dir` finds them, `cmd_agents` moves, clones and installs them. `~/.agents/skills` is
+  agy's and ai-memory's: never touched.
 - `docs/adr/`: decision records (`NNNN-*.adr`, index `README.md`); read the one for a decision before changing it.
 
 ## Conventions
