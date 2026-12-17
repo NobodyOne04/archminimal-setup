@@ -19,13 +19,14 @@
 #   nvim      editor (nvim repo: tools, link, plugins, language servers)
 #   claude    Claude Code CLI (official installer; it updates itself)
 #   agents    clone claude, codex, zero-g into ~/.agents and install each (moves them from ~/projects)
+#   ai-memory long-term memory for Claude Code, Codex and agy: pinned release, user service (Arch only)
 #   desktop   Hyprland desktop: bar, launcher, lock, kitty (Arch only)
 #   greeter   login screen: greetd + Quickshell greeter; replaces the active
 #             display manager, e.g. SDDM (Arch only)
 #   browser   hardened Firefox: locked policies, strict sandbox (Arch only, asks)
 #   security  hardening baseline: firewall, encrypted DNS, kernel, locked root, audit (Arch only, asks)
-#   all       doctor snapshot base git [packages] repos zsh tmux python go nvim claude agents desktop
-#             browser greeter remove-sddm security  (snapshot only on a btrfs root; browser and
+#   all       doctor snapshot base git [packages] repos zsh tmux python go nvim claude agents [ai-memory]
+#             desktop browser greeter remove-sddm security  (snapshot only on a btrfs root; browser and
 #             security ask first)
 #   status    branch / changes / links for every repo, tool versions
 #   update    pull every repo (back to main after a try), then update plugins
@@ -336,6 +337,86 @@ cmd_agents() {
 }
 
 # ---------- commands ----------
+# ---------- ai-memory (ADR-0016) ----------
+# Arch: a pinned upstream release for the user (macOS keeps Homebrew's). Upgrading is a PR that
+# changes the version and both sums: read the release first, it is checksummed, not signed.
+AI_MEMORY_VERSION=3.7.5
+# shellcheck disable=SC2034  # read by name in ai_memory_install
+AI_MEMORY_SHA256_aarch64=5e934d18dcabdb996cca7b9f98315fff97656522d7ee297b00af0a0287294b97
+# shellcheck disable=SC2034
+AI_MEMORY_SHA256_x86_64=e9579b045c90376efa853b06ee4619894d428e2bde7f09e83af898651356d77a
+AI_MEMORY_BIN=${AI_MEMORY_BIN:-$HOME/.local/bin/ai-memory}
+AI_MEMORY_DATA=${AI_MEMORY_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/ai-memory}
+AI_MEMORY_SERVER=${AI_MEMORY_SERVER:-http://127.0.0.1:49374}
+AI_MEMORY_SERVICE=${AI_MEMORY_SERVICE:-1}   # 0: no systemd user unit (the container test)
+
+ai_memory_version() { "$AI_MEMORY_BIN" --version 2>/dev/null | awk '{print $2}'; }
+
+# the pinned release's binary at $AI_MEMORY_BIN and its hook bundle in the data folder (one of the
+# places `ai-memory setup` looks for it), checked before anything is unpacked
+ai_memory_install() {
+  local arch sum var tmp
+  arch=$(uname -m)
+  var=AI_MEMORY_SHA256_$arch; sum=${!var:-}
+  [[ -n $sum ]] || die "ai-memory: no pinned release for $arch"
+  if [[ $(ai_memory_version) == "$AI_MEMORY_VERSION" && -d $AI_MEMORY_DATA/hooks ]]; then
+    ok "ai-memory $AI_MEMORY_VERSION installed"; return 0
+  fi
+  tmp=$(mktemp -d)
+  run curl -fsSL -o "$tmp/ai-memory.tar.gz" \
+    "https://github.com/akitaonrails/ai-memory/releases/download/v$AI_MEMORY_VERSION/ai-memory-linux-$arch.tar.gz" \
+    || { rm -rf "$tmp"; die "ai-memory: download failed"; }
+  if (( ! DRY_RUN )); then
+    printf '%s  %s\n' "$sum" "$tmp/ai-memory.tar.gz" | sha256sum -c --quiet - >/dev/null 2>&1 \
+      || { rm -rf "$tmp"; die "ai-memory: the download doesn't match the pinned SHA-256; nothing installed"; }
+    tar -xzf "$tmp/ai-memory.tar.gz" -C "$tmp" ./ai-memory ./hooks || { rm -rf "$tmp"; die "ai-memory: no binary or hooks in the release"; }
+  fi
+  run install -D -m 755 "$tmp/ai-memory" "$AI_MEMORY_BIN"
+  run mkdir -p -m 700 "$AI_MEMORY_DATA"
+  run rm -rf "$AI_MEMORY_DATA/hooks"
+  run cp -R "$tmp/hooks" "$AI_MEMORY_DATA/hooks"
+  rm -rf "$tmp"
+  (( AI_MEMORY_SERVICE )) && run systemctl --user try-restart ai-memory.service
+  ok "ai-memory $AI_MEMORY_VERSION installed"
+}
+
+# Upstream gives Codex an HTTP entry that reads AI_MEMORY_AUTH_TOKEN from the environment, which
+# nothing sets: point it at the bridge, which reads the token file. Only the connection keys of
+# that one table change; its tool approvals stay (`codex mcp add` would drop them).
+codex_use_bridge() {
+  local f=${CODEX_HOME:-$HOME/.codex}/config.toml t
+  if ! { [[ -f $f ]] && grep -qx '\[mcp_servers\.ai-memory\]' "$f"; }; then
+    warn "Codex has no ai-memory entry in ${f/#$HOME/\~}"; return 0
+  fi
+  [[ $AI_MEMORY_BIN$AI_MEMORY_DATA$AI_MEMORY_SERVER != *[\"\\]* ]] || die "ai-memory: a path with \" or \\ can't go into Codex's TOML"
+  (( DRY_RUN )) && { info "would point Codex's ai-memory entry at the bridge"; return 0; }
+  t=$(mktemp "$f.XXXXXX")
+  awk -v cmd="command = \"$AI_MEMORY_BIN\"" \
+      -v args="args = [\"mcp-bridge\", \"--data-dir\", \"$AI_MEMORY_DATA\", \"--no-session-id\", \"--server-url\", \"$AI_MEMORY_SERVER/mcp\"]" '
+    /^\[/ { inside = ($0 == "[mcp_servers.ai-memory]"); print; if (inside) { print cmd; print args }; next }
+    inside && /^[[:space:]]*(url|bearer_token_env_var|command|args)[[:space:]]*=/ { next }
+    { print }' "$f" > "$t" || { rm -f "$t"; die "ai-memory: could not rewrite ${f/#$HOME/\~}"; }
+  chmod --reference="$f" "$t" && mv "$t" "$f"
+  ok "Codex: ai-memory through the bridge (no token in its config or environment)"
+}
+
+cmd_ai_memory() {
+  step "ai-memory"
+  need_arch ai-memory
+  drop_sudo
+  ai_memory_install
+  local agents=()
+  tool_version claude >/dev/null && agents+=(--agent claude-code)
+  command -v codex >/dev/null && agents+=(--agent codex)
+  command -v agy >/dev/null && agents+=(--agent antigravity-cli)
+  if (( ! ${#agents[@]} )); then info "no agent installed: nothing to wire (later: setup ai-memory)"; return 0; fi
+  local svc=(); (( AI_MEMORY_SERVICE )) || svc=(--no-service)
+  # from home: its self-check names a project after the current folder, and / has none
+  (cd "$HOME" && run "$AI_MEMORY_BIN" setup --yes --data-dir "$AI_MEMORY_DATA" "${svc[@]}" "${agents[@]}") || die "ai-memory: setup failed"
+  [[ " ${agents[*]} " == *" codex "* ]] && codex_use_bridge
+  info "restart Claude Code, Codex and agy: a running one has no memory tools yet"
+}
+
 cmd_doctor() {
   step "doctor"
   info "os: $OS$( (( IS_ARCH )) && echo ' (Arch)')   projects: $PROJECTS   repos: $GIT_BASE"
@@ -1126,6 +1207,7 @@ cmd_all() {
   cmd_claude
   cmd_agents
   if (( IS_ARCH )); then
+    cmd_ai_memory   # after agents: their setups are in place to be wired
     cmd_desktop
     # after desktop: Firefox and Hyprland (whose security-context the sandbox needs) are in place
     if browser_ready; then cmd_browser
@@ -1202,6 +1284,15 @@ cmd_status() {
   for t in python3 uv go claude; do
     if v=$(tool_version "$t"); then ok "$v"; else info "$t: not installed"; fi
   done
+  if (( IS_ARCH )); then
+    if [[ ! -x $AI_MEMORY_BIN ]]; then info "ai-memory: not installed ('setup ai-memory')"
+    else
+      v=$(ai_memory_version)
+      [[ $v == "$AI_MEMORY_VERSION" ]] || warn "ai-memory $v, pinned $AI_MEMORY_VERSION: run 'setup ai-memory'"
+      if (( DRY_RUN )) || "$AI_MEMORY_BIN" --data-dir "$AI_MEMORY_DATA" healthcheck >/dev/null 2>&1; then ok "ai-memory $v"
+      else warn "ai-memory $v: the server doesn't answer (systemctl --user status ai-memory)"; fi
+    fi
+  fi
   return 0
 }
 
@@ -1232,6 +1323,9 @@ cmd_update() {
   d=$(agent_dir zero-g)
   if [[ -n $zbefore && $(git -C "$d" rev-parse -q --verify HEAD 2>/dev/null) != "$zbefore" ]]; then
     warn "zero-g changed: run 'setup agents' (agy copies it)"
+  fi
+  if (( IS_ARCH )) && [[ -x $AI_MEMORY_BIN && $(ai_memory_version) != "$AI_MEMORY_VERSION" ]]; then
+    warn "ai-memory $(ai_memory_version) installed, $AI_MEMORY_VERSION pinned: run 'setup ai-memory'"
   fi
   step "plugins"
   d=$(repo_dir nvim); is_ours "$d" nvim && run make -C "$d" sync
@@ -1275,6 +1369,10 @@ cmd_check() {
     if [[ $r == claude ]] && ! tool_version claude >/dev/null; then info "needs Claude Code: skipped"; continue; fi
     run make -s -C "$d" check || fail=1
   done
+  if (( IS_ARCH )) && [[ -x $AI_MEMORY_BIN ]]; then
+    step "ai-memory"
+    run "$AI_MEMORY_BIN" --data-dir "$AI_MEMORY_DATA" doctor || fail=1
+  fi
   (( fail == 0 )) || die "some checks failed"
 }
 
@@ -1341,6 +1439,7 @@ done
 cmd=${1:-}; [[ -n $cmd ]] || { usage; exit 2; }
 case $cmd in
   doctor|base|git|repos|zsh|tmux|python|go|nvim|claude|agents|desktop|greeter|all|status|update|check|migrate) "cmd_$cmd" ;;
+  ai-memory) cmd_ai_memory ;;
   ssh-key) cmd_ssh_key ;;
   try) cmd_try "${2:-}" "${3:-}" ;;
   snapshot) cmd_snapshot "${2:-}" ;;

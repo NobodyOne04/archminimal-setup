@@ -3,7 +3,7 @@
 
 SETUP := ./bin/setup $(if $(DRY_RUN),--dry-run) $(if $(YES),--yes)
 .DEFAULT_GOAL := help
-.PHONY: help all tmux doctor base git packages packages-check packages-clean repos zsh python go nvim claude agents desktop greeter browser security status update try check ssh-key migrate snapshot remove-sddm test-container
+.PHONY: help all tmux doctor base git packages packages-check packages-clean repos zsh python go nvim claude agents ai-memory desktop greeter browser security status update try check ssh-key migrate snapshot remove-sddm test-container
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"} /^[a-zA-Z_-]+:.*##/ {printf "  \033[36m%-8s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -42,6 +42,8 @@ claude: ## Claude Code CLI (official installer, updates itself)
 	@$(SETUP) claude
 agents: ## Agent repos: claude, codex, zero-g in ~/.agents, each installed (moves them from ~/projects)
 	@$(SETUP) agents
+ai-memory: ## Long-term memory for Claude Code, Codex and agy: pinned release, user service (Arch)
+	@$(SETUP) ai-memory
 desktop: ## Hyprland desktop: bar, launcher, lock, kitty (Arch)
 	@$(SETUP) desktop
 greeter: ## Login screen only: greetd + Quickshell, replaces SDDM/any display manager (Arch)
@@ -65,6 +67,7 @@ remove-sddm: ## Snapshot /, then wipe SDDM: packages, config, state, user (Arch)
 	@$(SETUP) remove-sddm
 migrate: ## Move clones from ~/projects and downloaded plugins out of home, relink everything
 	@$(SETUP) migrate
-test-container: ## Mac/Linux with Docker: ADR-0013's root-owned checkouts and ADR-0015's agent repos, in Debian containers
+test-container: ## Mac/Linux with Docker: ADR-0013's root-owned checkouts, ADR-0015's agent repos (Debian), ADR-0016's ai-memory (Arch)
 	$(if $(DRY_RUN),@echo would run: )docker run --rm -v "$(CURDIR)":/src:ro debian:trixie /src/test/root-owned-checkouts.sh
 	$(if $(DRY_RUN),@echo would run: )docker run --rm -v "$(CURDIR)":/src:ro debian:trixie /src/test/agent-repos.sh
+	$(if $(DRY_RUN),@echo would run: )docker run --rm -v "$(CURDIR)":/src:ro archlinux:latest bash /src/test/ai-memory.sh

@@ -1,0 +1,65 @@
+# 0016. On Arch, setup installs ai-memory and wires Claude Code, Codex and agy to it
+
+- Status: Accepted (approved by the owner, 2026-12-17)
+- Date: 2026-12-17
+
+A new Arch step, `setup ai-memory`, installs a pinned, checksum-verified ai-memory release for the
+user, runs it as a systemd user service, and connects every installed agent (Claude Code, Codex,
+agy) to it, so the agents on Arch share one long-term memory as they do on the Mac. Follows
+[0015](0015-agent-repos-in-dot-agents.adr), whose agent setups it wires.
+
+## Technical details
+- **Problem**: on the Mac, ai-memory (Homebrew, a LaunchAgent) records every agent session and
+  gives the agents their memory tools. On Arch nothing installs it: no memory, no handoffs between
+  agents, and the agent setups from `setup agents` refer to tools that aren't there.
+- **What is installed**: the upstream release `ai-memory-linux-aarch64.tar.gz` (or `x86_64`), at a
+  version and SHA-256 pinned in `bin/setup` (`AI_MEMORY_VERSION`, `AI_MEMORY_SHA256_<arch>`; today
+  3.7.5, the same sums as the release's `.sha256` file and the AUR `ai-memory-bin` package).
+  - Downloaded to a temp folder, checked against the pinned sum before it is unpacked; a mismatch
+    stops with nothing installed.
+  - Kept: the `ai-memory` binary, at `~/.local/bin/ai-memory` (it runs as the user, so root never
+    touches it, and every hook and MCP entry names this one fixed path), and the release's `hooks/`
+    bundle, in the data folder, one of the places `ai-memory setup` looks for it (found in testing:
+    without it every agent's hook install fails). An upgrade replaces both.
+  - Upgrading is a PR that changes the version and both sums; `setup ai-memory` then replaces the
+    binary and restarts the service. `setup update` warns when the installed version differs.
+- **Server and agents**: `ai-memory setup --yes --agent <each installed agent>`, upstream's own
+  one-step install. It creates the data folder (`~/.local/share/ai-memory`, with its owner-only
+  token file), the `ai-memory.service` user unit (enabled, started), and for each agent its hooks,
+  MCP entry and skills. Agents: `claude-code` if `claude` is installed, `codex` if `codex` is,
+  `antigravity-cli` if `agy` is; one installed later is wired by running the step again (upstream
+  re-runs change nothing that is already right). It runs from home: its self-check names a project
+  after the current folder (found in testing: from `/` it fails).
+- **Codex fix-up**: upstream gives Codex an HTTP entry that reads the token from the
+  `AI_MEMORY_AUTH_TOKEN` environment variable. Nothing sets it on Arch, and on the Mac a Codex
+  started outside a shell got 401s for exactly this reason. Setup then rewrites only that entry's
+  connection keys in `~/.codex/config.toml` (`url`, `bearer_token_env_var` → `command` + `args`
+  running `ai-memory mcp-bridge --data-dir … --no-session-id --server-url …`), the way Claude and agy
+  already connect: the bridge reads the token file, so the token is in no config and no environment.
+  The entry's tool approvals stay. `codex mcp add` is not used: it drops them.
+- **Where it runs**: Arch only, in `make all` after `agents` (the agents' setups first). macOS keeps
+  its Homebrew install, unchanged. `status` shows the version and whether the service answers;
+  `check` runs `ai-memory doctor`'s self-check where the binary exists.
+- **Testing**: an Arch container test with stand-in `claude`, `codex` and `agy` configs: the
+  checksum stop on a wrong sum, the install, `ai-memory setup --no-service` (no systemd user
+  session in a container) with the server started by hand, the Codex rewrite on upstream's real
+  entry (approvals kept, run twice changes nothing), and a `memory_status` call through the bridge
+  with no token in the environment. On the VM: `setup ai-memory`, then each agent calls
+  `memory_status`.
+- **Consequences**:
+  - **Positive:** the same memory on Arch as on the Mac, for all three agents; the token is never
+    in a config file or an environment variable.
+  - **Negative:** a second, independent memory: the Arch store and the Mac store aren't shared
+    (syncing them is a later decision). The release has no signature, only a checksum from the same
+    release page: the pinned sum protects against a changed file later, not against a bad release
+    being pinned; read the release before bumping the version. Wiping home deletes the memory along
+    with the data folder.
+
+## Technologies and alternatives
+- Involved: ai-memory 3.7.5 (`setup`, `mcp-bridge`, `doctor`), systemd user units, Codex CLI MCP
+  config.
+- Alternatives:
+  - AUR `ai-memory-bin` (packaged by upstream): needs an AUR build as the user and `pacman -U` as
+    root, i.e. root installing a package the user's account built; setup has no AUR path today.
+  - `install.sh` from the release (`curl | sh`): runs unpinned code.
+  - Exporting `AI_MEMORY_AUTH_TOKEN` in zsh for Codex: puts the token in every program's environment.

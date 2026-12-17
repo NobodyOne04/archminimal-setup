@@ -21,6 +21,7 @@ Plus the toolchains, installed by `bin/setup` itself:
 | `go` | Go (`GOPATH` is `~/go`; `~/go/bin` is on PATH via the zsh repo) | pacman | brew |
 | `claude` | [Claude Code](https://code.claude.com/docs/en/setup) CLI, official installer, updates itself | ✓ | ✓ |
 | `agents` | the agent repos [`claude`](https://github.com/NobodyOne04/claude), [`codex`](https://github.com/NobodyOne04/codex) and [`zero-g`](https://github.com/NobodyOne04/zero-g) in `~/.agents` (ADR-0015; `AGENTS_DIR=...` to change), each installed: plugins, Codex skills, agy plugin (if agy is installed). Moves them from `~/projects` | ✓ | ✓ |
+| `ai-memory` | long-term memory for the agents (ADR-0016): the pinned [ai-memory](https://github.com/akitaonrails/ai-memory) release (checksum-verified) in `~/.local/bin`, its systemd user service, and hooks, MCP and skills for Claude Code, Codex and agy, whichever are installed (run it again after installing one). Codex reaches it through `ai-memory mcp-bridge`, which reads the token file. macOS: Homebrew's, set up by hand | ✓ | |
 
 ## Fresh Arch install
 
